@@ -53,7 +53,7 @@ DEFAULT_IFS_PY = "/usr/lib/klipper/klippy/extras/ifs.py"
 # Версия нужна обёртке klipper_estimator_linux: она пишет в G-код маркер
 # "; Processed by ifs_estimator <версия>", чтобы отличать уже пересчитанный
 # этим плагином файл (и спрашивать, пересчитывать ли заново).
-__version__ = "1.0"
+__version__ = "1.1"
 
 
 # ---------------------------------------------------------------------------
@@ -814,24 +814,43 @@ def load_algorithm(ifs_py):
 # G-code scanning
 # ---------------------------------------------------------------------------
 
-CHANGE_CMD = re.compile(r"^T(\d+)\b")
-MOVE_CMD = re.compile(r"^G[01]\b")
+# Форматы строк. Дорогие шаблоны (слой, полигон) вызываются только после
+# дешёвого предфильтра по подстроке; разбор T/G0/G1 и координат — вручную,
+# без регекспов: горячий цикл идёт по миллионам строк файла.
 LAYER_CMD = re.compile(r"SET_PRINT_STATS_INFO\s+CURRENT_LAYER=(\d+)")
 POLY_CMD = re.compile(r"EXCLUDE_OBJECT_DEFINE\b.*?\bPOLYGON=(\[\[.*?\]\])")
 
+_LAYER_TAG = "CURRENT_LAYER="
+_POLY_TAG = "POLYGON="
+_OBJ_TAG = "EXCLUDE_OBJECT_DEFINE"
+_DECL_TAG = "total filament change"
 
-def _xyz(code, cur, rel):
-    """Обновляет позицию из G0/G1 с учётом G90/G91."""
-    for axis in "XYZ":
-        m = re.search(r"%s(-?[0-9.]+)" % axis, code)
-        if not m:
-            continue
-        v = float(m.group(1))
-        if rel:
-            cur[axis] += v
-        else:
-            cur[axis] = v
-    return cur
+
+def _is_move(code):
+    """True для 'G0'/'G1' со следующим несловесным символом (эквивалент
+    ^G[01] с границей слова), без регекспа."""
+    if len(code) < 2 or code[0] != "G" or code[1] not in "01":
+        return False
+    if len(code) == 2:
+        return True
+    c = code[2]
+    return not (c.isalnum() or c == "_")
+
+
+def _tool_change(code):
+    """Номер инструмента из 'T<digits>' в начале строки или None (эквивалент
+    ^T(цифры) с границей слова), без регекспа."""
+    if not code or code[0] != "T":
+        return None
+    n = len(code)
+    k = 1
+    while k < n and code[k].isdigit():
+        k += 1
+    if k == 1:
+        return None
+    if k < n and (code[k].isalnum() or code[k] == "_"):
+        return None
+    return int(code[1:k])
 
 
 def _scan(iterable):
@@ -842,47 +861,83 @@ def _scan(iterable):
     строки T<N> (для встраивания маркера после неё). Смена — это строка T<N>,
     отличная от активного инструмента; первая T-строка лишь задаёт
     инструмент. objects — полигоны из EXCLUDE_OBJECT_DEFINE (для _at_print_ok).
-    Также читает 'total filament change = N'."""
+    Также читает 'total filament change = N'.
+
+    Оптимизировано: без регекспов в горячем цикле (ручной разбор), а дорогие
+    шаблоны слоя/полигона — только после дешёвого предфильтра по подстроке."""
     changes = []
     objects = []
     active = None
     declared = None
-    pos = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+    x = y = z = 0.0
     rel = False
     layer = 1
     for lineno, raw in iterable:
-        line = raw.rstrip("\n")
-        if line.startswith(";"):
-            m = re.search(r"total filament change\s*=\s*(\d+)", line)
+        line = raw.rstrip("\r\n")
+        if not line:
+            continue
+        if line[0] == ";":
+            i = line.find(_DECL_TAG)
+            if i >= 0:
+                j = line.find("=", i)
+                if j >= 0:
+                    n = len(line)
+                    k = j + 1
+                    while k < n and line[k] in " \t":
+                        k += 1
+                    d0 = k
+                    while k < n and line[k].isdigit():
+                        k += 1
+                    if k > d0:
+                        declared = int(line[d0:k])
+            continue
+        h = line.find(";")
+        code = (line[:h] if h >= 0 else line).strip()
+        if not code:
+            continue
+        if _LAYER_TAG in code:
+            m = LAYER_CMD.search(code)
             if m:
-                declared = int(m.group(1))
+                layer = int(m.group(1))
+        if _OBJ_TAG in code and _POLY_TAG in code:
+            m = POLY_CMD.search(code)
+            if m:
+                try:
+                    objects.append(json.loads(m.group(1)))
+                except ValueError:
+                    pass
+        c0 = code[0]
+        if c0 == "G":
+            if code == "G91":
+                rel = True
+            elif code == "G90":
+                rel = False
+            elif _is_move(code):
+                # Оси — из токенов строки (быстрее, чем поиск подстрок):
+                # токен 'X<число>' задаёт X и т.д. Лишние токены игнорируем.
+                for tok in code.split():
+                    c = tok[0]
+                    if c == "X" or c == "Y" or c == "Z":
+                        try:
+                            v = float(tok[1:])
+                        except ValueError:
+                            continue
+                        if c == "X":
+                            x = x + v if rel else v
+                        elif c == "Y":
+                            y = y + v if rel else v
+                        else:
+                            z = z + v if rel else v
             continue
-        code = line.split(";", 1)[0].strip()
-        m = LAYER_CMD.search(code)
-        if m:
-            layer = int(m.group(1))
-        m = POLY_CMD.search(code)
-        if m:
-            try:
-                objects.append(json.loads(m.group(1)))
-            except ValueError:
-                pass
-        if code == "G91":
-            rel = True
-        elif code == "G90":
-            rel = False
-        elif MOVE_CMD.match(code):
-            _xyz(code, pos, rel)
-        m = CHANGE_CMD.match(code)
-        if not m:
-            continue
-        tool = int(m.group(1))
-        if active is None:
-            active = tool          # the initial tool: nothing to swap
-        elif tool != active:
-            changes.append((active, tool, pos["X"], pos["Y"], pos["Z"],
-                            layer, lineno))
-            active = tool
+        if c0 == "T":
+            tool = _tool_change(code)
+            if tool is None:
+                continue
+            if active is None:
+                active = tool          # the initial tool: nothing to swap
+            elif tool != active:
+                changes.append((active, tool, x, y, z, layer, lineno))
+                active = tool
     return changes, declared, objects
 
 
@@ -922,7 +977,14 @@ MARKER = "; ESTIMATOR_ADD_TIME {secs:.3f} " + TAG
 
 
 def strip_markers(lines):
-    return [ln for ln in lines if not MARKER_RE.match(ln.strip())]
+    """Убирает прежние маркеры KILN_OVERHEAD. Дешёвый предфильтр по подстроке
+    перед регекспом: маркер ищется по всему файлу, а строк миллионы."""
+    out = []
+    for ln in lines:
+        if "ESTIMATOR_ADD_TIME" in ln and MARKER_RE.match(ln.strip()):
+            continue
+        out.append(ln)
+    return out
 
 
 def inject_markers(lines, changes, secs):
@@ -1057,20 +1119,23 @@ def main(argv=None):
     if a.inject:
         with open(a.gcode, "r", encoding="utf-8", errors="replace") as fh:
             lines = fh.read().splitlines()
-        lines = strip_markers(lines)
-        # Номера строк T<N> пересчитываем по уже очищенному тексту, иначе
-        # сдвиг после strip_markers поставит маркеры не на те строки.
-        inj_changes, _, _ = scan_lines(lines)
-        if len(inj_changes) != len(changes):
-            print("ВНИМАНИЕ: после очистки маркеров смен стало %d, а было %d "
-                  "— маркеры не встроены." % (len(inj_changes), len(changes)),
-                  file=sys.stderr)
-        else:
-            lines = inject_markers(lines, inj_changes, per)
-            out = a.out or a.gcode
-            write_atomic(out, lines)
-            print("Маркеры ESTIMATOR_ADD_TIME (%s) записаны: %s"
-                  % (TAG, out))
+        # Один проход: прежние маркеры выбрасываем, а новый ставим сразу после
+        # исходной строки T<N>. Номера строк берём из уже готового разбора
+        # (changes посчитан по исходному файлу), поэтому второй полный разбор
+        # файла (scan_lines) не нужен: удаление маркеров порядок исходных строк
+        # не меняет, а сами T<N> маркерами не являются.
+        sec_by_ln = {ch[-1]: t for ch, t in zip(changes, per)}
+        out_lines = []
+        for lineno, line in enumerate(lines, 1):
+            if "ESTIMATOR_ADD_TIME" in line and MARKER_RE.match(line.strip()):
+                continue
+            out_lines.append(line)
+            t = sec_by_ln.get(lineno)
+            if t is not None:
+                out_lines.append(MARKER.format(secs=t))
+        out = a.out or a.gcode
+        write_atomic(out, out_lines)
+        print("Маркеры ESTIMATOR_ADD_TIME (%s) записаны: %s" % (TAG, out))
     return 0
 
 

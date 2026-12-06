@@ -108,7 +108,10 @@ By hand (a git clone under `/data/ad5x/plugins/print-estimator`):
   arguments to `ifs-swap-time.py`.
 - Tested on the AD5X. `estimate` on a 17.8 MB, 583386-move file takes
   about 6 s; the full wrapper `post-process` path, swap time included,
-  about 3 minutes.
+  about 3 minutes. Most of that is `ifs-swap-time.py` reading the file
+  once per line; on a 41.8 MB, 412-swap file the scan went from about
+  3m35s to about 45s when the per-line work was taken out of the regular
+  expressions.
 
 ## License
 

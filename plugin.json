@@ -1,7 +1,7 @@
 {
   "name": "print-estimator",
   "description": "On-demand G-code re-estimate with the IFS filament-change time counted in, shown in a Fluidd dialog (Moonraker [analysis])",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "alexshev86",
   "url": "https://github.com/alexshev86/print-estimator",
   "requires_os": "1.6",
