@@ -1012,6 +1012,32 @@ def write_atomic(path, lines):
     os.replace(tmp, path)
 
 
+def inject_to_file(src, dst, changes, secs):
+    """Потоковая вставка маркеров ESTIMATOR_ADD_TIME: читает src построчно и
+    пишет dst через временный рядом, затем os.replace (атомарно). В память
+    попадает не файл целиком, а одна строка, поэтому большие G-код (десятки
+    МБ) больше не упираются в OOM: прежний вариант читал весь файл в список
+    строк (fh.read().splitlines()) и падал по signal 9 на принтере с 238 МБ
+    RAM. Прежние маркеры KILN_OVERHEAD по пути выбрасываются (идемпотентно),
+    новый ставится сразу после строки T<N>. Номера строк берём из уже
+    готового разбора (changes посчитаны по исходному файлу)."""
+    sec_by_ln = {ch[-1]: t for ch, t in zip(changes, secs)}
+    tmp = "%s.kiln-ifs.%d.tmp" % (dst, os.getpid())
+    with open(src, "r", encoding="utf-8", errors="replace") as fh, \
+            open(tmp, "wb") as out:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.rstrip("\r\n")
+            if "ESTIMATOR_ADD_TIME" in line and MARKER_RE.match(line.strip()):
+                continue
+            out.write(line.encode("utf-8"))
+            out.write(b"\n")
+            t = sec_by_ln.get(lineno)
+            if t is not None:
+                out.write(MARKER.format(secs=t).encode("utf-8"))
+                out.write(b"\n")
+    os.replace(tmp, dst)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     p.add_argument("--version", action="version",
@@ -1117,24 +1143,13 @@ def main(argv=None):
         print("Смен филамента нет.")
 
     if a.inject:
-        with open(a.gcode, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
-        # Один проход: прежние маркеры выбрасываем, а новый ставим сразу после
-        # исходной строки T<N>. Номера строк берём из уже готового разбора
-        # (changes посчитан по исходному файлу), поэтому второй полный разбор
+        # Потоковая запись: файл не читается в память целиком (см.
+        # inject_to_file). Номера строк берём из уже готового разбора
+        # (changes посчитаны по исходному файлу), поэтому второй полный разбор
         # файла (scan_lines) не нужен: удаление маркеров порядок исходных строк
         # не меняет, а сами T<N> маркерами не являются.
-        sec_by_ln = {ch[-1]: t for ch, t in zip(changes, per)}
-        out_lines = []
-        for lineno, line in enumerate(lines, 1):
-            if "ESTIMATOR_ADD_TIME" in line and MARKER_RE.match(line.strip()):
-                continue
-            out_lines.append(line)
-            t = sec_by_ln.get(lineno)
-            if t is not None:
-                out_lines.append(MARKER.format(secs=t))
         out = a.out or a.gcode
-        write_atomic(out, out_lines)
+        inject_to_file(a.gcode, out, changes, per)
         print("Маркеры ESTIMATOR_ADD_TIME (%s) записаны: %s" % (TAG, out))
     return 0
 
