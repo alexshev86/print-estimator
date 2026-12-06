@@ -42,6 +42,23 @@ dialog is left open for the user to close. If Moonraker cannot be reached,
 the indicator is skipped silently -- the estimate itself must not fail
 because a window did not show.
 
+### Buttons
+
+The dialog has buttons, sent to the wrapper as G-code through
+`RESPOND MSG=...` and read back from `/server/gcode_store`.
+
+- *Cancel* is offered only while `ifs-swap-time.py` runs. That phase
+  writes the file atomically (a temp file plus `os.replace`), so killing
+  it leaves the G-code untouched. On the real `post-process` phase there
+  is no Cancel button: the estimator rewrites the file in place, and
+  interrupting it would leave the file broken.
+- *Already estimated.* After a successful run the wrapper appends
+  `; Processed by ifs_estimator <version>` to the file. Before it starts,
+  it reads the last 64 KB: if that marker is there, it asks
+  *Re-estimate?* with *Re-estimate* and *Cancel* buttons. No answer
+  within `KILN_ESTIMATOR_REDO_TIMEOUT` seconds (60 by default) -- or the
+  dialog closed with the cross -- leaves the file as it is.
+
 ## Layout
 
     plugin.json            plugin metadata
@@ -85,6 +102,10 @@ By hand (a git clone under `/data/ad5x/plugins/print-estimator`):
   from the live printer config the first time it needs it.
 - The dialog needs Klipper's `[respond]` (Kiln OS's config has it on) and
   Moonraker on `localhost`. `KILN_MOONRAKER` overrides the URL.
+- The buttons are read from `/server/gcode_store` once a second
+  (`KILN_ESTIMATOR_POLL`, 1.0 s); the *Re-estimate?* wait is
+  `KILN_ESTIMATOR_REDO_TIMEOUT` (60 s). `KILN_IFS_SWAP_ARGS` passes extra
+  arguments to `ifs-swap-time.py`.
 - Tested on the AD5X. `estimate` on a 17.8 MB, 583386-move file takes
   about 6 s; the full wrapper `post-process` path, swap time included,
   about 3 minutes.

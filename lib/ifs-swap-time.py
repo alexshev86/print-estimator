@@ -50,6 +50,11 @@ import urllib.request
 DEFAULT_URL = "http://localhost:7125"
 DEFAULT_IFS_PY = "/usr/lib/klipper/klippy/extras/ifs.py"
 
+# Версия нужна обёртке klipper_estimator_linux: она пишет в G-код маркер
+# "; Processed by ifs_estimator <версия>", чтобы отличать уже пересчитанный
+# этим плагином файл (и спрашивать, пересчитывать ли заново).
+__version__ = "1.0"
+
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -947,6 +952,8 @@ def write_atomic(path, lines):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    p.add_argument("--version", action="version",
+                   version="ifs-swap-time %s" % __version__)
     p.add_argument("gcode", help="the sliced G-code file")
     p.add_argument("--url", default=DEFAULT_URL,
                    help="Moonraker base URL (default: localhost:7125)")
