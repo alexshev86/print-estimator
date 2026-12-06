@@ -43,5 +43,13 @@ cp -f "$HERE/$WRAPPER" "$DEST/$WRAPPER"
 chmod 0755 "$DEST/$WRAPPER" "$DEST/$REAL"
 chmod 0644 "$DEST/$SWAP"
 
-log "installed $WRAPPER, $REAL and $SWAP in $DEST"
+# This script runs as root, so the copies above (and a freshly made $DEST)
+# would be root's. Moonraker's [analysis] runs as klipper: it runs the
+# wrapper and writes its own default_estimator_cfg.json and release_info.json
+# into this directory. Hand the directory and the files to klipper, as the
+# rest of printer_data is (S05ad5x-data chowns the tree), or [analysis]
+# fails with "Permission denied" on those files.
+chown -R klipper:klipper "$DEST"
+
+log "installed $WRAPPER, $REAL and $SWAP in $DEST (owner klipper:klipper)"
 exit 0
