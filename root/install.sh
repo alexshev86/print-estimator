@@ -1,0 +1,47 @@
+#!/bin/sh
+# print-estimator: put the estimator files where Moonraker's [analysis]
+# looks for them.
+#
+# This runs as root, when the plugin is enabled with ROOT=1
+# (ENABLE_PLUGIN NAME=print-estimator ROOT=1). The files are copied from
+# this directory -- the root's own copy of the plugin's root/, which the
+# plugin manager packed and verified. PLUGIN_DIR is deliberately NOT the
+# source: it is owned by the klipper user and can change under us. Here
+# nothing from PLUGIN_DIR is read at all.
+#
+# Moonraker's [analysis] uses a fixed path, with no option to move it:
+#   <data_path>/tools/klipper_estimator/klipper_estimator_<platform>
+# and moonraker.conf of this plugin sets platform: linux, so the path is
+# the one below. The wrapper is installed under the name [analysis]
+# calls; the real binary sits next to it as .real (the wrapper finds it
+# by suffix), and ifs-swap-time.py sits next to that (found by name).
+
+set -eu
+
+DEST="/data/ad5x/printer_data/tools/klipper_estimator"
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+WRAPPER="klipper_estimator_linux"        # our wrapper, the name Moonraker calls
+REAL="klipper_estimator_linux.real"      # the real klipper_estimator binary
+SWAP="ifs-swap-time.py"                  # the IFS swap-time calculator
+
+log() { echo "print-estimator: $*"; }
+
+for f in "$WRAPPER" "$REAL" "$SWAP"; do
+    if [ ! -f "$HERE/$f" ]; then
+        log "missing $f next to $0"
+        exit 1
+    fi
+done
+
+mkdir -p "$DEST"
+
+# The real binary first, then the wrapper over the name Moonraker calls.
+cp -f "$HERE/$REAL"    "$DEST/$REAL"
+cp -f "$HERE/$SWAP"    "$DEST/$SWAP"
+cp -f "$HERE/$WRAPPER" "$DEST/$WRAPPER"
+chmod 0755 "$DEST/$WRAPPER" "$DEST/$REAL"
+chmod 0644 "$DEST/$SWAP"
+
+log "installed $WRAPPER, $REAL and $SWAP in $DEST"
+exit 0

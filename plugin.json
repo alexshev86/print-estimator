@@ -1,0 +1,10 @@
+{
+  "name": "print-estimator",
+  "description": "klipper_estimator with the IFS filament-change time counted in, as Moonraker's [analysis] section (off by default)",
+  "version": "0.1.0",
+  "author": "alexshev86",
+  "url": "https://github.com/alexshev86/kiln-print-estimator",
+  "requires_os": "1.6",
+  "requires": [],
+  "conflicts": []
+}
