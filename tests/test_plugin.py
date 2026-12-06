@@ -44,7 +44,8 @@ check("root/klipper_estimator_linux.real",
 check("root/ifs-swap-time.py",
       os.path.isfile(os.path.join(PLUGIN, "root", "ifs-swap-time.py")))
 
-# moonraker.conf declares [analysis], with auto analysis off by default.
+# moonraker.conf declares [analysis], with auto analysis on: with the
+# plugin installed, every upload is re-estimated by itself.
 mr = configparser.RawConfigParser(strict=False)
 with open(os.path.join(PLUGIN, "moonraker.conf")) as f:
     mr.read_string("\n".join(l.split("#", 1)[0] for l in f.read().split("\n")))
@@ -52,8 +53,8 @@ check("moonraker.conf has [analysis]", mr.has_section("analysis"))
 if mr.has_section("analysis"):
     check("[analysis] platform is linux",
           mr.get("analysis", "platform", fallback="") == "linux")
-    check("[analysis] auto analysis off",
-          mr.getboolean("analysis", "enable_auto_analysis", fallback=True) is False)
+    check("[analysis] auto analysis on",
+          mr.getboolean("analysis", "enable_auto_analysis", fallback=False) is True)
 
 tools = os.environ.get("KILN_TOOLS")
 if tools:

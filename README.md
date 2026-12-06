@@ -8,10 +8,13 @@ seconds and the estimate is short by the time every swap really takes.
 This plugin ships a wrapper that puts that time back before the estimate
 is taken, so the print time Moonraker reports matches the print.
 
-Nothing changes a G-code file by default: `enable_auto_analysis` is
-`False`. A file is only post-processed when you ask for it (the *Estimate*
-action in Fluidd/Mainsail, or `POST /server/analysis/process`). Turn it on
-in your own `moonraker.conf` if you want every upload re-estimated.
+With the plugin installed, `enable_auto_analysis` is on: every uploaded
+file is re-estimated by itself, so the print time Fluidd/Mainsail shows
+already includes the IFS changes. This is opt-in by design: the plugin is
+what the owner installs, so Kiln OS itself never touches anyone's G-code.
+If you would rather estimate on demand only, set `enable_auto_analysis` to
+`False`; the *Estimate* action in Fluidd/Mainsail and
+`POST /server/analysis/process` keep working.
 
 ## How it works
 
@@ -31,7 +34,7 @@ from jumping, and `post-process` is the only path that needs them, so
 
     plugin.json            plugin metadata
     plugin.cfg             no Klipper config (comments only)
-    moonraker.conf         the [analysis] section, auto analysis off
+    moonraker.conf         the [analysis] section, auto analysis on
     root/install.sh        copies the files into place (ROOT=1)
     root/update.sh         same, after a git update changed root/
     root/uninstall.sh      removes the files again
