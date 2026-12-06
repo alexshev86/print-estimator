@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""kiln-ifs-overhead.py -- a drop-in wrapper for klipper_estimator.
+"""print_estimator.py -- a drop-in wrapper for klipper_estimator.
 
 Зачем. klipper_estimator считает только движения, которые видит в файле: он
 не раскрывает макросы Klipper, поэтому смена филамента IFS стоит для него 0
@@ -14,14 +14,15 @@ klipper_estimator_linux.real рядом, а Moonraker продолжает вы�
 путь. Все аргументы передаются как есть, поэтому estimate, post-process,
 dump-config и --version работают как раньше.
 
-Когда срабатывает авто-пересчёт при загрузке файла из слайсера. Moonraker
-регистрирует gcode processor (analysis.py -> proc_config):
+Как запускается пересчёт. enable_auto_analysis выключен, так что на загрузку
+файла ничего не происходит. Владелец запускает оценку сам -- в Fluidd это
+правый клик по файлу во вкладке "Jobs" -> "Perform Time Analysis" (то же
+делает POST /server/analysis/process). Moonraker вызывает post-process:
 
     klipper_estimator_linux --config_file <cfg> post-process <файл>
 
-то есть при загрузке вызывается именно post-process. Он перезаписывает
-M73 P<процент> R<минуты> по бегущему времени. Поэтому маркеры должны стоять
-в файле ДО его запуска -- это и делает обёртка:
+Он перезаписывает M73 P<процент> R<минуты> по бегущему времени. Поэтому
+маркеры должны стоять в файле ДО его запуска -- это и делает обёртка:
 
   1. ifs-swap-time.py --inject <файл>  -> маркер ESTIMATOR_ADD_TIME сразу
      после каждой строки T<N> (время смены в этой точке);
@@ -30,10 +31,15 @@ M73 P<процент> R<минуты> по бегущему времени. По
 Маркер после каждой T<> (а не один агрегатный в начале) нужен, чтобы
 прогресс не скакал: время растёт по мере печати, M73 стартует с P0.
 
-Почему не один маркер в начале. klipper_estimator разбивает файл на
-несколько "Runs", когда встречает маркер после уже посчитанных движений, а
-Moonraker [analysis] читает только sequences[0]. Один маркер в начале дал бы
-скачок M73 в момент старта печати. Распределённые маркеры этого не дают.
+Окно в Fluidd. Пока идёт работа, обёртка шлёт в Moonraker
+
+    RESPOND TYPE=command MSG="action:prompt_..."
+
+и Fluidd рисует по этому диалог action:prompt. TYPE=command обязателен:
+Klipper ставит тогда префикс "// " (а не "echo: "), и только его Fluidd
+распознаёт как команду окна. Текст обновляется по фазам, а во время расчёта
+времени смены -- ещё и по секундам. Окно закрывает сам пользователь; если
+Moonraker недоступен, индикатор молча пропускается -- пересчёт важнее окна.
 
 Идемпотентность: ifs-swap-time.py --inject сначала удаляет прежние маркеры с
 тем же тегом KILN_OVERHEAD, так что повторный запуск не задваивает время.
@@ -43,14 +49,18 @@ Moonraker [analysis] читает только sequences[0]. Один марке
 Установка (на принтере):
     cd /data/ad5x/printer_data/tools/klipper_estimator
     cp klipper_estimator_linux klipper_estimator_linux.real
-    cp kiln-ifs-overhead.py  klipper_estimator_linux
+    cp print_estimator.py    klipper_estimator_linux
     cp ifs-swap-time.py      ifs-swap-time.py
     chmod +x klipper_estimator_linux klipper_estimator_linux.real
 """
 
+import json
 import os
+import re
 import subprocess
 import sys
+import time
+import urllib.request
 
 REAL_SUFFIX = ".real"
 SUBCOMMANDS = ("estimate", "post-process")
@@ -65,6 +75,13 @@ PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
 # Дополнительные аргументы ifs-swap-time.py (URL Moonraker и путь к ifs.py
 # берутся из его собственных дефолтов). Задаются через окружение.
 SWAP_EXTRA = os.environ.get("KILN_IFS_SWAP_ARGS", "").split()
+
+# Окно в Fluidd: рисуется по action:prompt_* из API Moonraker.
+MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
+PROMPT_TITLE = "print-estimator"
+HTTP_TIMEOUT = 5.0          # один POST; сбой индикатора не критичен
+INJECT_TIMEOUT = 300        # потолок на ifs-swap-time.py (как раньше)
+PROGRESS_INTERVAL = 5       # как часто обновлять секунды в окне
 
 
 def log(msg):
@@ -96,27 +113,90 @@ def swap_script(argv0):
     return None
 
 
-def inject_swap_time(script, gcode):
+def _clean(text):
+    """Одна строка без кавычек и переводов строк: она попадает внутрь
+    MSG=\"...\" одной команды RESPOND."""
+    return text.replace('"', "'").replace("\r", " ").replace("\n", " ")
+
+
+def _post_script(script):
+    body = json.dumps({"script": script}).encode("utf-8")
+    req = urllib.request.Request(
+        MOONRAKER_URL + "/printer/gcode/script",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        resp.read()
+
+
+def prompt_show(lines):
+    """Показать/обновить окно action:prompt в Fluidd. begin сбрасывает
+    прежнее содержимое, поэтому обновление -- это те же команды заново.
+    Сбой индикатора не должен ломать пересчёт, поэтому всё в try."""
+    if isinstance(lines, str):
+        lines = [lines]
+    parts = ['RESPOND TYPE=command MSG="action:prompt_begin %s"' % PROMPT_TITLE]
+    for line in lines:
+        parts.append('RESPOND TYPE=command MSG="action:prompt_text %s"'
+                     % _clean(line))
+    parts.append('RESPOND TYPE=command MSG="action:prompt_show"')
+    try:
+        _post_script("\n".join(parts))
+    except Exception as e:  # noqa: BLE001
+        log("не удалось обновить окно в Fluidd: %s" % e)
+
+
+def total_minutes(gcode):
+    """Минуты из первого M73 ... R<минуты> после пересчёта, иначе None."""
+    try:
+        with open(gcode, "r", errors="replace") as f:
+            for line in f:
+                m = re.match(r"\s*M73\b.*\bR([0-9]+)\b", line)
+                if m:
+                    return int(m.group(1))
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def inject_swap_time(script, gcode, on_progress=None):
     """Вставляет маркеры ESTIMATOR_ADD_TIME после каждой T<> через
-    ifs-swap-time.py --inject (правка файла на месте). Возвращает True при
+    ifs-swap-time.py --inject (правка файла на месте). on_progress(elapsed)
+    зовётся примерно раз в PROGRESS_INTERVAL секунд. Возвращает True при
     успехе. Любая ошибка -> False (файл не портим, идём дальше как есть)."""
     cmd = [PYTHON, script, gcode, "--inject"] + SWAP_EXTRA
     try:
-        ret = subprocess.run(cmd, capture_output=True, timeout=300)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
     except Exception as e:  # noqa: BLE001
         log("не удалось запустить расчёт времени смены: %s" % e)
         return False
-    out = ret.stdout.decode("utf-8", "replace").strip()
-    err = ret.stderr.decode("utf-8", "replace").strip()
+    start = time.monotonic()
+    next_tick = PROGRESS_INTERVAL
+    while proc.poll() is None:
+        elapsed = time.monotonic() - start
+        if elapsed > INJECT_TIMEOUT:
+            proc.kill()
+            proc.wait()
+            log("ifs-swap-time.py не успел за %d с" % INJECT_TIMEOUT)
+            return False
+        if on_progress is not None and elapsed >= next_tick:
+            next_tick += PROGRESS_INTERVAL
+            try:
+                on_progress(int(elapsed))
+            except Exception as e:  # noqa: BLE001
+                log("индикатор сбоил: %s" % e)
+        time.sleep(1)
+    out, err = proc.communicate()
+    out = out.decode("utf-8", "replace").strip()
+    err = err.decode("utf-8", "replace").strip()
     if err:
         log(err)
-    if ret.returncode != 0:
-        log("ifs-swap-time.py завершился с кодом %d" % ret.returncode)
+    if proc.returncode != 0:
+        log("ifs-swap-time.py завершился с кодом %d" % proc.returncode)
         return False
     # Последняя строка отчёта -- про записанные маркеры; показываем её.
     if out:
-        last = out.splitlines()[-1]
-        log(last)
+        log(out.splitlines()[-1])
     return True
 
 
@@ -150,14 +230,40 @@ def main(argv):
     # M73 по бегущему времени. estimate -f json считает минуты иначе, и
     # распределённые маркеры там разбили бы файл на Runs (analysis читает
     # sequences[0]); поэтому estimate пропускаем как есть.
-    if sub == "post-process":
-        script = swap_script(argv0)
-        if script is None:
-            log("ifs-swap-time.py не найден, работаю без времени смены")
-        else:
-            inject_swap_time(script, gcode)
+    if sub != "post-process":
+        return run(real, args)
 
-    return run(real, args)
+    name = os.path.basename(gcode)
+    script = swap_script(argv0)
+    if script is None:
+        log("ifs-swap-time.py не найден, работаю без времени смены")
+        prompt_show(["Файл: %s" % name,
+                     "Расчёт времени смены филамента недоступен, "
+                     "считаю как есть..."])
+    else:
+        prompt_show(["Файл: %s" % name,
+                     "Считаю время смены филамента (IFS)..."])
+        inject_swap_time(
+            script, gcode,
+            on_progress=lambda s: prompt_show(
+                ["Файл: %s" % name,
+                 "Считаю время смены филамента (IFS)... %d с" % s]))
+
+    prompt_show(["Файл: %s" % name, "Пересчитываю время печати..."])
+    rc = run(real, args)
+
+    if rc == 0:
+        mins = total_minutes(gcode)
+        if mins is not None:
+            prompt_show(["Файл: %s" % name,
+                         "Готово: время печати ~%d мин (%.1f ч)."
+                         % (mins, mins / 60.0)])
+        else:
+            prompt_show(["Файл: %s" % name, "Готово."])
+    else:
+        prompt_show(["Файл: %s" % name,
+                     "Пересчёт завершился с ошибкой (код %d)." % rc])
+    return rc
 
 
 if __name__ == "__main__":

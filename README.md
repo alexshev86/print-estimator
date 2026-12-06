@@ -8,13 +8,15 @@ seconds and the estimate is short by the time every swap really takes.
 This plugin ships a wrapper that puts that time back before the estimate
 is taken, so the print time Moonraker reports matches the print.
 
-With the plugin installed, `enable_auto_analysis` is on: every uploaded
-file is re-estimated by itself, so the print time Fluidd/Mainsail shows
-already includes the IFS changes. This is opt-in by design: the plugin is
-what the owner installs, so Kiln OS itself never touches anyone's G-code.
-If you would rather estimate on demand only, set `enable_auto_analysis` to
-`False`; the *Estimate* action in Fluidd/Mainsail and
-`POST /server/analysis/process` keep working.
+Nothing happens on upload: `enable_auto_analysis` is off. You run the
+estimate on demand -- in Fluidd, right-click a file in the Jobs list and
+choose *Perform Time Analysis* (the *Estimate* action; the same as
+`POST /server/analysis/process`). While it runs, a dialog appears in
+Fluidd with the current phase, so it is never a silent background job.
+
+This is opt-in by design: the plugin is what the owner installs, so Kiln
+OS itself never touches anyone's G-code. If you would rather have every
+upload re-estimated by itself, set `enable_auto_analysis` to `True`.
 
 ## How it works
 
@@ -30,11 +32,20 @@ after each tool change (not one total at the top) keep the progress bar
 from jumping, and `post-process` is the only path that needs them, so
 `estimate` and `dump-config` pass straight through.
 
+While it runs, the wrapper posts `RESPOND TYPE=command MSG="action:prompt_..."`
+to Moonraker, and Fluidd draws its `action:prompt` dialog from that: a title,
+the file name, the current phase, and a live seconds count during the swap
+time. `TYPE=command` is what makes Klipper prefix the line with `// ` (not
+`echo: `), which is the only form Fluidd reads as a window command. The
+dialog is left open for the user to close. If Moonraker cannot be reached,
+the indicator is skipped silently -- the estimate itself must not fail
+because a window did not show.
+
 ## Layout
 
     plugin.json            plugin metadata
     plugin.cfg             no Klipper config (comments only)
-    moonraker.conf         the [analysis] section, auto analysis on
+    moonraker.conf         the [analysis] section, auto analysis off
     root/install.sh        copies the files into place (ROOT=1)
     root/update.sh         same, after a git update changed root/
     root/uninstall.sh      removes the files again
@@ -71,6 +82,8 @@ By hand (a git clone under `/data/ad5x/plugins/print-estimator`):
   plugin directory is executed as root.
 - `default_estimator_cfg.json` is not shipped: Moonraker writes it itself
   from the live printer config the first time it needs it.
+- The dialog needs Klipper's `[respond]` (Kiln OS's config has it on) and
+  Moonraker on `localhost`. `KILN_MOONRAKER` overrides the URL.
 - Tested on the AD5X. `estimate` on a 17.8 MB, 583386-move file takes
   about 6 s; the full wrapper `post-process` path, swap time included,
   about 3 minutes.
