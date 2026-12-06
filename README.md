@@ -33,9 +33,10 @@ from jumping, and `post-process` is the only path that needs them, so
 `estimate` and `dump-config` pass straight through.
 
 While it runs, the wrapper posts `RESPOND TYPE=command MSG="action:prompt_..."`
-to Moonraker, and Fluidd draws its `action:prompt` dialog from that: a title,
-the file name, the current phase, and a live seconds count during the swap
-time. `TYPE=command` is what makes Klipper prefix the line with `// ` (not
+to Moonraker, and Fluidd draws its `action:prompt` dialog from that. There
+are three updates, one per phase: *counting the IFS swap time* ->
+*re-estimating the print time* -> *done* (with the resulting minutes).
+`TYPE=command` is what makes Klipper prefix the line with `// ` (not
 `echo: `), which is the only form Fluidd reads as a window command. The
 dialog is left open for the user to close. If Moonraker cannot be reached,
 the indicator is skipped silently -- the estimate itself must not fail

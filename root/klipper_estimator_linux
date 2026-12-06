@@ -37,9 +37,10 @@ dump-config и --version работают как раньше.
 
 и Fluidd рисует по этому диалог action:prompt. TYPE=command обязателен:
 Klipper ставит тогда префикс "// " (а не "echo: "), и только его Fluidd
-распознаёт как команду окна. Текст обновляется по фазам, а во время расчёта
-времени смены -- ещё и по секундам. Окно закрывает сам пользователь; если
-Moonraker недоступен, индикатор молча пропускается -- пересчёт важнее окна.
+распознаёт как команду окна. Обновлений ровно три, по фазам: считаю время
+смены филамента -> пересчитываю время печати -> готово. Окно закрывает сам
+пользователь; если Moonraker недоступен, индикатор молча пропускается --
+пересчёт важнее окна.
 
 Идемпотентность: ifs-swap-time.py --inject сначала удаляет прежние маркеры с
 тем же тегом KILN_OVERHEAD, так что повторный запуск не задваивает время.
@@ -59,7 +60,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 import urllib.request
 
 REAL_SUFFIX = ".real"
@@ -81,7 +81,6 @@ MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
 PROMPT_TITLE = "print-estimator"
 HTTP_TIMEOUT = 5.0          # один POST; сбой индикатора не критичен
 INJECT_TIMEOUT = 300        # потолок на ifs-swap-time.py (как раньше)
-PROGRESS_INTERVAL = 5       # как часто обновлять секунды в окне
 
 
 def log(msg):
@@ -128,17 +127,13 @@ def _post_script(script):
         resp.read()
 
 
-def prompt_show(lines):
-    """Показать/обновить окно action:prompt в Fluidd. begin сбрасывает
-    прежнее содержимое, поэтому обновление -- это те же команды заново.
-    Сбой индикатора не должен ломать пересчёт, поэтому всё в try."""
-    if isinstance(lines, str):
-        lines = [lines]
-    parts = ['RESPOND TYPE=command MSG="action:prompt_begin %s"' % PROMPT_TITLE]
-    for line in lines:
-        parts.append('RESPOND TYPE=command MSG="action:prompt_text %s"'
-                     % _clean(line))
-    parts.append('RESPOND TYPE=command MSG="action:prompt_show"')
+def prompt_show(text):
+    """Показать/обновить окно action:prompt в Fluidd одной строкой. begin
+    сбрасывает прежнее содержимое, поэтому обновление -- это те же команды
+    заново. Сбой индикатора не должен ломать пересчёт, поэтому всё в try."""
+    parts = ['RESPOND TYPE=command MSG="action:prompt_begin %s"' % PROMPT_TITLE,
+             'RESPOND TYPE=command MSG="action:prompt_text %s"' % _clean(text),
+             'RESPOND TYPE=command MSG="action:prompt_show"']
     try:
         _post_script("\n".join(parts))
     except Exception as e:  # noqa: BLE001
@@ -158,41 +153,22 @@ def total_minutes(gcode):
     return None
 
 
-def inject_swap_time(script, gcode, on_progress=None):
+def inject_swap_time(script, gcode):
     """Вставляет маркеры ESTIMATOR_ADD_TIME после каждой T<> через
-    ifs-swap-time.py --inject (правка файла на месте). on_progress(elapsed)
-    зовётся примерно раз в PROGRESS_INTERVAL секунд. Возвращает True при
+    ifs-swap-time.py --inject (правка файла на месте). Возвращает True при
     успехе. Любая ошибка -> False (файл не портим, идём дальше как есть)."""
     cmd = [PYTHON, script, gcode, "--inject"] + SWAP_EXTRA
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
+        ret = subprocess.run(cmd, capture_output=True, timeout=INJECT_TIMEOUT)
     except Exception as e:  # noqa: BLE001
         log("не удалось запустить расчёт времени смены: %s" % e)
         return False
-    start = time.monotonic()
-    next_tick = PROGRESS_INTERVAL
-    while proc.poll() is None:
-        elapsed = time.monotonic() - start
-        if elapsed > INJECT_TIMEOUT:
-            proc.kill()
-            proc.wait()
-            log("ifs-swap-time.py не успел за %d с" % INJECT_TIMEOUT)
-            return False
-        if on_progress is not None and elapsed >= next_tick:
-            next_tick += PROGRESS_INTERVAL
-            try:
-                on_progress(int(elapsed))
-            except Exception as e:  # noqa: BLE001
-                log("индикатор сбоил: %s" % e)
-        time.sleep(1)
-    out, err = proc.communicate()
-    out = out.decode("utf-8", "replace").strip()
-    err = err.decode("utf-8", "replace").strip()
+    out = ret.stdout.decode("utf-8", "replace").strip()
+    err = ret.stderr.decode("utf-8", "replace").strip()
     if err:
         log(err)
-    if proc.returncode != 0:
-        log("ifs-swap-time.py завершился с кодом %d" % proc.returncode)
+    if ret.returncode != 0:
+        log("ifs-swap-time.py завершился с кодом %d" % ret.returncode)
         return False
     # Последняя строка отчёта -- про записанные маркеры; показываем её.
     if out:
@@ -233,36 +209,26 @@ def main(argv):
     if sub != "post-process":
         return run(real, args)
 
-    name = os.path.basename(gcode)
+    # Три обновления окна: считаю время смены -> пересчитываю -> готово.
+    prompt_show("Считаю время смены филамента (IFS)...")
     script = swap_script(argv0)
     if script is None:
         log("ifs-swap-time.py не найден, работаю без времени смены")
-        prompt_show(["Файл: %s" % name,
-                     "Расчёт времени смены филамента недоступен, "
-                     "считаю как есть..."])
     else:
-        prompt_show(["Файл: %s" % name,
-                     "Считаю время смены филамента (IFS)..."])
-        inject_swap_time(
-            script, gcode,
-            on_progress=lambda s: prompt_show(
-                ["Файл: %s" % name,
-                 "Считаю время смены филамента (IFS)... %d с" % s]))
+        inject_swap_time(script, gcode)
 
-    prompt_show(["Файл: %s" % name, "Пересчитываю время печати..."])
+    prompt_show("Пересчитываю время печати...")
     rc = run(real, args)
 
     if rc == 0:
         mins = total_minutes(gcode)
         if mins is not None:
-            prompt_show(["Файл: %s" % name,
-                         "Готово: время печати ~%d мин (%.1f ч)."
-                         % (mins, mins / 60.0)])
+            prompt_show("Готово: время печати ~%d мин (%.1f ч)."
+                        % (mins, mins / 60.0))
         else:
-            prompt_show(["Файл: %s" % name, "Готово."])
+            prompt_show("Готово.")
     else:
-        prompt_show(["Файл: %s" % name,
-                     "Пересчёт завершился с ошибкой (код %d)." % rc])
+        prompt_show("Пересчёт завершился с ошибкой (код %d)." % rc)
     return rc
 
 
