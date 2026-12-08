@@ -58,19 +58,37 @@ The dialog has buttons, sent to the wrapper as G-code through
   *Re-estimate?* with *Re-estimate* and *Cancel* buttons. No answer
   within `KILN_ESTIMATOR_REDO_TIMEOUT` seconds (60 by default) -- or the
   dialog closed with the cross -- leaves the file as it is.
+- *Not calibrated.* When the file's filament type has no calibration, the
+  wrapper says so and offers *Continue* (analyse with the default times --
+  the estimate may be off), *Calibrate* and *Cancel*. *Calibrate* sends the
+  `PRINT_ESTIMATOR_CALIBRATE` macro and ends the wrapper at once: the
+  analysis is **not** continued, the owner runs it again after the
+  calibration. No answer or the cross -- same as *Continue*.
+
+## Calibration button (Fluidd)
+
+Fluidd's macro panel shows the plugin's `PRINT_ESTIMATOR_CALIBRATE` macro
+(plugin.cfg). It calls the Moonraker remote method
+`print_estimator_calibrate` (moonraker/components/print_estimator.py, loaded
+because moonraker.conf has `[print_estimator]`), which starts the same
+`ifs_calibration.py calibrate` the command line runs, in the background, and
+refuses while a print is running. The progress lands in
+`/data/ad5x/printer_data/logs/print_estimator_calibration.log`.
 
 ## Layout
 
     plugin.json            plugin metadata
-    plugin.cfg             no Klipper config (comments only)
-    moonraker.conf         the [analysis] section, auto analysis off
+    plugin.cfg             the PRINT_ESTIMATOR_CALIBRATE macro (Fluidd button)
+    moonraker.conf         [analysis], [print_estimator], [update_manager]
+    moonraker/components/print_estimator.py   starts a calibration
     root/install.sh        copies the files into place (ROOT=1)
     root/update.sh         same, after a git update changed root/
     root/uninstall.sh      removes the files again
     root/klipper_estimator_linux       the wrapper Moonraker calls
     root/klipper_estimator_linux.real  the real klipper_estimator binary
     root/ifs-swap-time.py              the swap-time calculator
-    lib/                   the same two sources, kept for reading
+    root/ifs_calibration.py            the calibration + analysis script
+    lib/                   the same sources, kept for reading
 
 Moonraker's `[analysis]` uses a fixed path with no option to move it:
 `<data_path>/tools/klipper_estimator/klipper_estimator_<platform>`. The

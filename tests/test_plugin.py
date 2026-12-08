@@ -16,21 +16,29 @@ def check(name, cond):
     fails += not cond
 
 
-# plugin.cfg is comments only: it must parse as valid Klipper config and
-# declare no sections of its own.
+# plugin.cfg declares the Fluidd macro button that starts a calibration. The
+# macro calls the Moonraker remote method print_estimator_calibrate.
 with open(os.path.join(PLUGIN, "plugin.cfg")) as f:
     text = "\n".join(l.split("#", 1)[0] for l in f.read().split("\n"))
 cfg = configparser.RawConfigParser(strict=False)
 cfg.read_string(text)
-check("plugin.cfg has no sections", cfg.sections() == [])
+check("plugin.cfg has PRINT_ESTIMATOR_CALIBRATE macro",
+      cfg.has_section("gcode_macro PRINT_ESTIMATOR_CALIBRATE"))
+if cfg.has_section("gcode_macro PRINT_ESTIMATOR_CALIBRATE"):
+    check("macro calls the remote method",
+          "print_estimator_calibrate"
+          in cfg.get("gcode_macro PRINT_ESTIMATOR_CALIBRATE", "gcode",
+                     fallback=""))
 
-# The plugin is a Moonraker part: no Klipper module and no Moonraker
-# component is expected.
+# The plugin has no Klipper module: the button lives in plugin.cfg, the work
+# in a Moonraker component (module name uses underscores, not the dashes of
+# the plugin name).
+MOD = NAME.replace("-", "_")
 check("no extras/ module",
-      not os.path.isfile(os.path.join(PLUGIN, "extras", NAME + ".py")))
-check("no moonraker component",
-      not os.path.isfile(
-          os.path.join(PLUGIN, "moonraker", "components", NAME + ".py")))
+      not os.path.isfile(os.path.join(PLUGIN, "extras", MOD + ".py")))
+check("moonraker component",
+      os.path.isfile(
+          os.path.join(PLUGIN, "moonraker", "components", MOD + ".py")))
 
 # root/ ships the files [analysis] needs and the hooks that copy them.
 check("root/install.sh", os.path.isfile(os.path.join(PLUGIN, "root", "install.sh")))
@@ -55,6 +63,8 @@ if mr.has_section("analysis"):
           mr.get("analysis", "platform", fallback="") == "linux")
     check("[analysis] auto analysis off",
           mr.getboolean("analysis", "enable_auto_analysis", fallback=True) is False)
+# The Moonraker component is only loaded when its section is present.
+check("moonraker.conf has [print_estimator]", mr.has_section("print_estimator"))
 
 tools = os.environ.get("KILN_TOOLS")
 if tools:

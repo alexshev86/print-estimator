@@ -390,6 +390,17 @@ class SwapSim:
         # (ставится True при старте печати, как в ifs.py).
         self.first_swap_pending = True
         self.kind = "purge"          # purge | prime | prime_at_print
+        # Цвета для flush_volume. По умолчанию — цвета слотов принтера
+        # (obj["colors"], старое поведение). Если файл задал цвета инструментов
+        # (tool_colors, см. apply_file_colors), берём ИХ и ищем цвет канала
+        # через tool_map: цвет канала = цвет инструмента T<n>, отображённого на
+        # этот канал. См. color_for_chan().
+        self.tool_colors = self.obj.get("tool_colors") or []
+        self.tool_map = {int(k): int(v) for k, v in
+                         (self.obj.get("tool_map") or {}).items()}
+        self._chan_tool = {}
+        for _t, _ch in self.tool_map.items():
+            self._chan_tool.setdefault(_ch, _t)
 
     # --- geometry / timing of the IFS motors -----------------------------
     def _feeder_move(self, length_mm, speed):
@@ -483,9 +494,11 @@ class SwapSim:
 
     # --- flush volume / rounds ------------------------------------------
     def flush_volume(self, old, new):
-        """The real ifs.py formula, applied to the live slot colours."""
-        a = parse_color(self.colors[old - 1]) if old else None
-        b = parse_color(self.colors[new - 1])
+        """The real ifs.py formula, applied to the colours of the lanes. The
+        colours come from the FILE when it declares them (tool_colors), else
+        from the printer's slots (see color_for_chan)."""
+        a = parse_color(self.color_for_chan(old)) if old else None
+        b = parse_color(self.color_for_chan(new))
         if a is None or b is None:
             return None
         if self.ifs.get("stock_color_quirk"):
@@ -508,6 +521,23 @@ class SwapSim:
     @property
     def colors(self):
         return self.obj["colors"]
+
+    def color_for_chan(self, chan):
+        """Цвет канала для flush_volume. Из ФАЙЛА (tool_colors, по номеру
+        инструмента T<n> через tool_map), когда он задан; иначе — цвета слотов
+        принтера (старое поведение). Возвращает '#RRGGBB' или None."""
+        if chan is None:
+            return None
+        if self.tool_colors:
+            t = self._chan_tool.get(chan)
+            if t is not None and 0 <= t < len(self.tool_colors):
+                c = self.tool_colors[t]
+                if c:
+                    return c
+        try:
+            return self.colors[chan - 1]
+        except (IndexError, TypeError):
+            return None
 
     # --- the swap --------------------------------------------------------
     def swap(self, old, new, pos=None, layer=1, verbose=False):
@@ -954,6 +984,53 @@ def scan_lines(lines):
 
 
 # ---------------------------------------------------------------------------
+# Colours from the file (section 4а)
+# ---------------------------------------------------------------------------
+
+# Только filament_colour: это ровно то поле, что читает сам Klipper
+# (IFS._parse_file_filaments), в порядке инструментов T0, T1, ... Читаем
+# ';'-разделитель и снимаем кавычки так же, как он.
+_FILE_COLOUR_RE = re.compile(r"^\s*;\s*filament_colour\s*=\s*(.*)$")
+
+
+def parse_file_colors(path, limit=200000):
+    """Цвета инструментов из '; filament_colour = ...' в голове файла.
+    Возвращает (colors, src): colors — список '#RRGGBB' по номеру инструмента
+    T<n> (T0 первый), src — 'filament_colour' либо None, если строки нет.
+    Источник — тот же, что у Klipper (IFS._parse_file_filaments): только
+    filament_colour, без extruder_colour. limit — предел числа строк."""
+    fc = None
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for i, raw in enumerate(fh):
+            if i > limit:
+                break
+            line = raw.rstrip("\r\n")
+            if not line.startswith(";"):
+                continue
+            m = _FILE_COLOUR_RE.match(line)
+            if m:
+                fc = m.group(1).strip()
+                break
+    if fc:
+        return [c.strip().strip('"') for c in fc.split(";")], "filament_colour"
+    return [], None
+
+
+def apply_file_colors(cfg, path, limit=200000):
+    """Прочитать цвета инструментов из файла и положить их в конфиг
+    симулятора (ifs_object.tool_colors), по номеру инструмента T<n>.
+    Возвращает (colors, src), как parse_file_colors.
+
+    Зачем: flush_volume() (и, значит, число раундов продувки) обязан
+    считаться по цветам, которыми файл реально печатает, а не по тому, чем
+    помечены слоты принтера. tool_map принтера по-прежнему задаёт каналы;
+    цвета задаёт файл."""
+    colors, src = parse_file_colors(path, limit)
+    cfg.setdefault("ifs_object", {})["tool_colors"] = colors
+    return colors, src
+
+
+# ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
 
@@ -1092,6 +1169,9 @@ def main(argv=None):
     # Метки объектов и запас _at_print_ok (PRIME_AT_PRINT_MARGIN в ifs.py).
     cfg["objects"] = objects
     cfg["prime_margin"] = cfg["algorithm"].get("prime_at_print_margin", 5.0)
+    # Цвета инструментов — из файла (пункт 4а): flush_volume и раунды продувки
+    # считаем по тому, чем файл печатает, а не по цветам слотов принтера.
+    file_colors, colour_src = apply_file_colors(cfg, a.gcode)
 
     sim = SwapSim(cfg)
     # --prime / --purge перекрывают автоопределение _swap_purges.
@@ -1112,6 +1192,15 @@ def main(argv=None):
     print("Режим IFS:        %s, purge_mode_variable=%s, prime_at_print=%s"
           % (cfg["ifs_object"]["mode"], sim.purge_mode_var or "—",
              "да" if sim.prime_at_print else "нет"))
+    if file_colors:
+        print("Цвета инструментов: из файла (%s): %s"
+              % (colour_src, ";".join(file_colors)))
+        print("  ВНИМАНИЕ: каналы берутся из tool_map принтера; точность зависит "
+              "от того, что в слоты реально загружено то же, что объявляет файл.")
+    else:
+        print("Цвета инструментов: в файле нет filament_colour/extruder_colour — "
+              "беру цвета слотов принтера (раунды могут быть неверны).",
+              file=sys.stderr)
     print()
 
     tool_map = {int(k): int(v) for k, v in

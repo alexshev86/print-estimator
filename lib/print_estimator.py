@@ -72,6 +72,7 @@ Klipper ставит тогда префикс "// " (а не "echo: "), и то
     chmod +x klipper_estimator_linux klipper_estimator_linux.real
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -84,8 +85,10 @@ REAL_SUFFIX = ".real"
 SUBCOMMANDS = ("estimate", "post-process")
 
 # Скрипт расчёта времени смены: рядом с обёрткой, либо через окружение.
-SWAP_SCRIPT_ENV = "KILN_IFS_SWAP"
-SWAP_SCRIPT_NAME = "ifs-swap-time.py"
+# Это ifs_calibration.py: время смены берётся из калибровки (или дефолтов),
+# а не из симуляции.
+SWAP_SCRIPT_ENV = "KILN_IFS_CALIBRATION"
+SWAP_SCRIPT_NAME = "ifs_calibration.py"
 
 # Как вызывать расчёт: тот же интерпретатор, что и у обёртки.
 PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
@@ -104,6 +107,9 @@ INJECT_TIMEOUT = 300        # потолок на ifs-swap-time.py (как ра�
 # RESPOND MSG=...). Обёртка ищет их в /server/gcode_store.
 CANCEL_TOKEN = "PRINT_ESTIMATOR_CANCEL"
 REDO_TOKEN = "PRINT_ESTIMATOR_REDO"
+# Кнопка "Калибровка": обёртка ловит этот токен и сама шлёт G-код макрос
+# PRINT_ESTIMATOR_CALIBRATE (из plugin.cfg), затем завершается.
+CALIBRATE_TOKEN = "PRINT_ESTIMATOR_CALIBRATE"
 
 # Сколько ждать ответа в диалоге "уже пересчитан". Нет ответа (или закрыли
 # окно) -- ничего не делаем. Задаётся окружением, чтобы менять без правки.
@@ -327,41 +333,45 @@ def _kill(proc):
         pass
 
 
+def load_calibration_mod(script):
+    """Загружает ifs_calibration.py как модуль (обёртка сама -- не модуль,
+    её имя без .py)."""
+    spec = importlib.util.spec_from_file_location("ifs_calibration", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def inject_swap_time(script, gcode, watcher=None):
     """Вставляет маркеры ESTIMATOR_ADD_TIME после каждой T<> через
-    ifs-swap-time.py --inject (правка файла на месте, атомарно). Возвращает:
-    'ok', 'cancelled' (нажата Отмена), 'timeout' (лимит INJECT_TIMEOUT) или
-    'error'. Любая ошибка -- файл не портим, идём дальше как есть."""
-    cmd = [PYTHON, script, gcode, "--inject"] + SWAP_EXTRA
+    ifs_calibration: analyze (классификация по формуле, время из калибровки)
+    + inject (атомарно, идемпотентно). Возвращает (status, warn, ftype, n):
+    status 'ok'/'error'/'cancelled'; warn -- текст, если тип не откалиброван;
+    ftype -- тип филамента из файла (для окна предупреждения).
+    Любая ошибка -- файл не портим, идём дальше как есть."""
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
+        mod = load_calibration_mod(script)
     except Exception as e:  # noqa: BLE001
-        log("не удалось запустить расчёт времени смены: %s" % e)
-        return "error"
-    start = time.time()
-    while proc.poll() is None:
-        if time.time() - start > INJECT_TIMEOUT:
-            _kill(proc)
-            log("ifs-swap-time.py не уложился в %d с" % INJECT_TIMEOUT)
-            return "timeout"
-        if watcher is not None and watcher.poll():
-            _kill(proc)
-            log("расчёт времени смены отменён пользователем")
-            return "cancelled"
-        time.sleep(POLL_INTERVAL)
-    out, err = proc.communicate()
-    out = out.decode("utf-8", "replace").strip()
-    err = err.decode("utf-8", "replace").strip()
-    if err:
-        log(err)
-    if proc.returncode != 0:
-        log("ifs-swap-time.py завершился с кодом %d" % proc.returncode)
-        return "error"
-    # Последняя строка отчёта -- про записанные маркеры; показываем её.
-    if out:
-        log(out.splitlines()[-1])
-    return "ok"
+        log("не удалось загрузить ifs_calibration: %s" % e)
+        return "error", None, None, 0
+    try:
+        res = mod.analyze_file(gcode, log=log)
+    except Exception as e:  # noqa: BLE001
+        log("анализ не удался: %s" % e)
+        return "error", None, None, 0
+    if watcher is not None and watcher.poll():
+        log("расчёт времени смены отменён пользователем")
+        return "cancelled", None, None, 0
+    if res["swaps"] == 0:
+        log("одноцветная печать: смен T<> нет, маркеры не нужны")
+        return "ok", None, res["type"], 0
+    try:
+        n = mod.inject_markers(gcode, res["per_swap"])
+    except Exception as e:  # noqa: BLE001
+        log("не удалось вставить маркеры: %s" % e)
+        return "error", None, res["type"], 0
+    log("вставлено маркеров: %d" % n)
+    return "ok", res["warn"], res["type"], n
 
 
 def run(real, args):
@@ -419,15 +429,52 @@ def main(argv):
     prompt_show("Считаю время смены филамента (IFS)...",
                 buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
     if script is None:
-        log("ifs-swap-time.py не найден, работаю без времени смены")
+        log("ifs_calibration.py не найден, работаю без времени смены")
     else:
-        res = inject_swap_time(script, gcode, PressWatcher((CANCEL_TOKEN,)))
+        res, warn, ftype, _n = inject_swap_time(script, gcode,
+                                                PressWatcher((CANCEL_TOKEN,)))
         if res == "cancelled":
             prompt_show("Отменено: файл не изменён.")
             return 0
-        if res == "timeout":
-            prompt_show("Расчёт времени смены не уложился в лимит; "
+        if res == "error":
+            prompt_show("Не удалось посчитать время смены; "
                         "пересчитываю без него.")
+        elif warn:
+            # Тип не откалиброван: предупреждаем и предлагаем либо продолжить
+            # с дефолтными значениями, либо запустить калибровку. Таймаут или
+            # закрытие окна -- продолжаем со значениями по умолчанию.
+            ft = ftype or "?"
+            prompt_show(
+                "Калибровка для %s не выполнена!\n"
+                "«Продолжить» -- анализ будет выполнен с дефолтными "
+                "значениями, расчёт времени может быть неточным.\n"
+                "«Калибровка» -- запустить калибровку для %s, после "
+                "калибровки повторите анализ." % (ft, ft),
+                buttons=[("Продолжить", "RESPOND MSG=%s" % REDO_TOKEN,
+                          "primary"),
+                         ("Калибровка", "RESPOND MSG=%s" % CALIBRATE_TOKEN,
+                          "primary"),
+                         ("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN,
+                          "error")])
+            choice = wait_for_choice(
+                PressWatcher((REDO_TOKEN, CALIBRATE_TOKEN, CANCEL_TOKEN)),
+                REDO_TIMEOUT)
+            if choice == CANCEL_TOKEN:
+                prompt_show("Отменено пользователем.")
+                return 0
+            if choice == CALIBRATE_TOKEN:
+                # Калибровка запускается, а обёртка на этом заканчивает
+                # работу: анализ не продолжается. После калибровки владелец
+                # повторяет расчёт вручную.
+                try:
+                    _post_script("PRINT_ESTIMATOR_CALIBRATE")
+                except Exception as e:  # noqa: BLE001
+                    log("не удалось запустить калибровку: %s" % e)
+                    prompt_show("Не удалось запустить калибровку.")
+                    return 0
+                prompt_show("Запущена калибровка. После её завершения "
+                            "повторите анализ.")
+                return 0
 
     # Фаза 2: реальный пересчёт M73.
     prompt_show("Пересчитываю время печати...")
