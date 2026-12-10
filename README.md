@@ -87,7 +87,8 @@ refuses while a print is running. The progress lands in
     root/klipper_estimator_linux       the wrapper Moonraker calls
     root/klipper_estimator_linux.real  the real klipper_estimator binary
     root/ifs-swap-time.py              the swap-time calculator
-    root/ifs_calibration.py            the calibration + analysis script
+    root/ifs_calibration.py            the calibration store + measurement
+    root/ifs_analyze_file.py           file analysis: types/swaps + markers
     lib/                   the same sources, kept for reading
 
 Moonraker's `[analysis]` uses a fixed path with no option to move it:

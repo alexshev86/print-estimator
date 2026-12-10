@@ -24,11 +24,12 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 WRAPPER="klipper_estimator_linux"        # our wrapper, the name Moonraker calls
 REAL="klipper_estimator_linux.real"      # the real klipper_estimator binary
 SWAP="ifs-swap-time.py"                  # classification: scan/colors/flush_volume
-CALIB="ifs_calibration.py"               # calibration store + analysis + markers
+CALIB="ifs_calibration.py"               # calibration store + measurement
+ANALYZE="ifs_analyze_file.py"            # file analysis: types/swaps + markers
 
 log() { echo "print-estimator: $*"; }
 
-for f in "$WRAPPER" "$REAL" "$SWAP" "$CALIB"; do
+for f in "$WRAPPER" "$REAL" "$SWAP" "$CALIB" "$ANALYZE"; do
     if [ ! -f "$HERE/$f" ]; then
         log "missing $f next to $0"
         exit 1
@@ -41,9 +42,10 @@ mkdir -p "$DEST"
 cp -f "$HERE/$REAL"    "$DEST/$REAL"
 cp -f "$HERE/$SWAP"    "$DEST/$SWAP"
 cp -f "$HERE/$CALIB"   "$DEST/$CALIB"
+cp -f "$HERE/$ANALYZE" "$DEST/$ANALYZE"
 cp -f "$HERE/$WRAPPER" "$DEST/$WRAPPER"
 chmod 0755 "$DEST/$WRAPPER" "$DEST/$REAL"
-chmod 0644 "$DEST/$SWAP" "$DEST/$CALIB"
+chmod 0644 "$DEST/$SWAP" "$DEST/$CALIB" "$DEST/$ANALYZE"
 
 # This script runs as root, so the copies above (and a freshly made $DEST)
 # would be root's. Moonraker's [analysis] runs as klipper: it runs the
@@ -53,5 +55,5 @@ chmod 0644 "$DEST/$SWAP" "$DEST/$CALIB"
 # fails with "Permission denied" on those files.
 chown -R klipper:klipper "$DEST"
 
-log "installed $WRAPPER, $REAL and $SWAP in $DEST (owner klipper:klipper)"
+log "installed $WRAPPER, $REAL, $SWAP, $CALIB and $ANALYZE in $DEST (owner klipper:klipper)"
 exit 0
