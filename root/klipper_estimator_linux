@@ -464,12 +464,8 @@ def main(argv):
     version = script_version(stage2_script) or script_version(stage1_script)
     name = os.path.basename(gcode)
 
-    # --- Этап 1.1: окно чтения ---------------------------------------------
-    prompt_show("Чтение файла — %s..." % name,
-                buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
-    watcher = PressWatcher((CANCEL_TOKEN,))
-
     # --- Этап 1: хвост за один проход (метка, типы, цвета, число смен) -----
+    watcher = PressWatcher((CANCEL_TOKEN,))
     if stage1_script is None:
         log("analyze_file.py не найден, работаю без времени смены")
         return run_estimate(real, args, gcode, version)
