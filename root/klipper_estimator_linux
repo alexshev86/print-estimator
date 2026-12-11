@@ -4,8 +4,9 @@
 
 Зачем. klipper_estimator считает только движения, которые видит в файле: он
 не раскрывает макросы Klipper, поэтому смена филамента IFS стоит для него 0
-секунд. Время смены умеет считать ifs-swap-time.py (по живому ifs.py и
-состоянию Moonraker). Эстиматор понимает ровно один способ добавить это время:
+секунд. Время смены считает этап 2 (ifs-swap-time.py) по формуле из живого
+ifs.py и по калибровке (ifs_calibration.py). Эстиматор понимает ровно один
+способ добавить это время:
 
     ; ESTIMATOR_ADD_TIME <секунды> <описание>
 
@@ -22,31 +23,28 @@ dump-config и --version работают как раньше.
     klipper_estimator_linux --config_file <cfg> post-process <файл>
 
 Он перезаписывает M73 P<процент> R<минуты> по бегущему времени. Поэтому
-маркеры должны стоять в файле ДО его запуска -- это и делает обёртка:
+маркеры должны стоять в файле ДО его запуска -- это и делает обёртка.
 
-  1. ifs-swap-time.py --inject <файл>  -> маркер ESTIMATOR_ADD_TIME сразу
-     после каждой строки T<N> (время смены в этой точке);
-  2. реальный post-process <файл>      -> пересчитывает M73.
+Структура «файл = этап» (spec plugin-analiz-faila-spec.md).
 
-Маркер после каждой T<> (а не один агрегатный в начале) нужен, чтобы
-прогресс не скакал: время растёт по мере печати, M73 стартует с P0.
-
-Окно в Fluidd. Пока идёт работа, обёртка шлёт в Moonraker
-
-    RESPOND TYPE=command MSG="action:prompt_..."
-
-и Fluidd рисует по этому диалог action:prompt. TYPE=command обязателен:
-Klipper ставит тогда префикс "// " (а не "echo: "), и только его Fluidd
-распознаёт как команду окна. Окно закрывает сам пользователь; если
-Moonraker недоступен, индикатор молча пропускается -- пересчёт важнее окна.
+  1. analyze_file.py    -- этап 1: ХВОСТ файла за ОДИН проход (типы/цвета
+     филамента, метка "уже обработан", заявленное слайсером число смен) +
+     мост к калибровке. Драйвер по этому хвосту решает вариант A/B/C, не
+     поднимая файл целиком.
+  2. ifs-swap-time.py   -- этап 2: скан тела на T<n>, классификация по
+     flush_volume и цена из калибровки; вставка маркеров
+     ESTIMATOR_ADD_TIME после T<>.
+  3. Этот файл          -- драйвер + окна Fluidd, этапы 3-4 внутри:
+     этап 3 = запуск настоящего post-process, этап 4 = окно "Время печати" и
+     маркер "; Processed by ifs_estimator <версия>" в конец файла.
 
 Этапы (plugin-analiz-faila-spec.md).
 
-  1. Чтение файла. Окно "Чтение файла -- <имя>..." [Отмена]; проверка конца
-     файла на метки klipper_estimator/ifs_estimator. Метки есть -> окно
+  1. Чтение файла. Окно "Чтение файла -- <имя>..." [Отмена]; проверка хвоста
+     на метки klipper_estimator/ifs_estimator. Метки есть -> окно
      "Оценка времени в этом файле уже произведена." [Повторить/Отмена].
      Повторить = пересчитать заново; Отмена = выйти, файл не менять. Затем
-     анализ начала: сколько филаментов и одного ли они типа.
+     по хвосту: сколько филаментов и одного ли они типа.
        - один филамент            -> этап 3;
        - разные типы              -> окно "...разные типы..." -> выход;
        - один тип, нет калибровки -> окно "Калибровка ... отсутствует!"
@@ -57,24 +55,23 @@ Moonraker недоступен, индикатор молча пропускае
      пишется атомарно (temp + os.replace), поэтому отмена безопасна --
      файл остаётся как был. Отмена -> выход, файл не менять.
   3. Подсчёт времени печати. Окно "Подсчёт времени печати..." (без кнопок);
-     запуск настоящего post-process, затем окно "Время печати: <время>" и
-     маркер "; Processed by ifs_estimator <версия>" в конец файла.
+     запуск настоящего post-process.
+  4. Результат. Окно "Время печати: <время>" и маркер
+     "; Processed by ifs_estimator <версия>" в конец файла.
 
 Кнопки окна.
 
   * Отмена -- на этапах 1 и 2 (файл ещё не изменён или пишется атомарно,
     прерывать безопасно). Кнопка шлёт G-код RESPOND MSG=PRINT_ESTIMATOR_CANCEL;
-    обёртка видит его в /server/gcode_store. На этапе 3 кнопки отмены НЕТ:
+    обёртка видит его в /server/gcode_store. На этапах 3-4 кнопки отмены НЕТ:
     бинарник переписывает файл на месте, прерывание оставило бы его битым.
 
   * "Уже пересчитан". После успешного пересчёта обёртка дописывает в конец
-    файла маркер "; Processed by ifs_estimator <версия>". Перед работой она
-    читает хвост файла (64 КБ): если там маркер klipper_estimator или
-    ifs_estimator, спрашивает "Оценка времени в этом файле уже произведена."
-    кнопками Повторить (RESPOND MSG=PRINT_ESTIMATOR_REDO) и Отмена. Ответа
-    нет за REDO_TIMEOUT секунд (или окно закрыли) -- файл оставляем как есть.
-    Ответ на нажатие читается из /server/gcode_store по полю time, поэтому
-    старые нажатия не засчитываются.
+    файла маркер "; Processed by ifs_estimator <версия>". Перед работой этап 1
+    читает хвост: если там метка klipper_estimator или ifs_estimator,
+    спрашивает "Оценка времени в этом файле уже произведена." кнопками
+    Повторить (RESPOND MSG=PRINT_ESTIMATOR_REDO) и Отмена. Ответа нет за
+    REDO_TIMEOUT секунд (или окно закрыли) -- файл оставляем как есть.
 
 Идемпотентность: ifs-swap-time.py --inject сначала удаляет прежние маркеры с
 тем же тегом KILN_OVERHEAD, так что повторный запуск не задваивает время.
@@ -85,6 +82,7 @@ Moonraker недоступен, индикатор молча пропускае
     cd /data/ad5x/printer_data/tools/klipper_estimator
     cp klipper_estimator_linux klipper_estimator_linux.real
     cp print_estimator.py    klipper_estimator_linux
+    cp analyze_file.py       analyze_file.py
     cp ifs-swap-time.py      ifs-swap-time.py
     chmod +x klipper_estimator_linux klipper_estimator_linux.real
 """
@@ -101,24 +99,21 @@ import urllib.request
 REAL_SUFFIX = ".real"
 SUBCOMMANDS = ("estimate", "post-process")
 
-# Скрипт анализа файла: рядом с обёрткой, либо через окружение.
-# Это ifs_analyze_file.py: он классифицирует смены по формуле из ifs.py и
-# берёт время из калибровки (ifs_calibration.py), а не из симуляции.
-SWAP_SCRIPT_ENV = "KILN_IFS_ANALYZE"
-SWAP_SCRIPT_NAME = "ifs_analyze_file.py"
+# Скрипты этапов: рядом с обёрткой, либо через окружение.
+# Этап 1 (analyze_file.py) -- хвост/метка/типы; этап 2 (ifs-swap-time.py) --
+# скан/классификация/маркеры.
+STAGE1_ENV = "KILN_IFS_ANALYZE"
+STAGE1_NAME = "analyze_file.py"
+STAGE2_ENV = "KILN_IFS_SWAP"
+STAGE2_NAME = "ifs-swap-time.py"
 
 # Как вызывать расчёт: тот же интерпретатор, что и у обёртки.
 PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
-
-# Дополнительные аргументы ifs-swap-time.py (URL Moonraker и путь к ifs.py
-# берутся из его собственных дефолтов). Задаются через окружение.
-SWAP_EXTRA = os.environ.get("KILN_IFS_SWAP_ARGS", "").split()
 
 # Окно в Fluidd: рисуется по action:prompt_* из API Moonraker.
 MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
 PROMPT_TITLE = "print-estimator"
 HTTP_TIMEOUT = 5.0          # один POST/GET; сбой индикатора не критичен
-INJECT_TIMEOUT = 300        # потолок на ifs-swap-time.py (как раньше)
 
 # Кнопки окна: команды, которые шлёт Fluidd при нажатии (G-код через
 # RESPOND MSG=...). Обёртка ищет их в /server/gcode_store.
@@ -135,15 +130,10 @@ REDO_TIMEOUT = float(os.environ.get("KILN_ESTIMATOR_REDO_TIMEOUT", "60"))
 POLL_INTERVAL = float(os.environ.get("KILN_ESTIMATOR_POLL", "1.0"))
 
 # Маркер "файл уже пересчитан print-estimator". Лежит в хвосте файла.
-TAIL_BYTES = 65536
-DONE_MARKER_RE = re.compile(r"^;\s*Processed by ifs_estimator\s+(\S+)\s*$")
+DONE_MARKER = "; Processed by ifs_estimator %s"
 # Байтовая версия: маркер пишем/ищем в бинарном режиме (без decode/encode на
 # каждой из миллионов строк).
 DONE_MARKER_RE_B = re.compile(rb"^;\s*Processed by ifs_estimator\s+(\S+)\s*$")
-# Метка настоящего эстиматора (её пишет .real в конце post-process). По ней
-# (или по DONE_MARKER) видно, что файл уже оценивался -- этап 1.2 ТЗ.
-KLIPPER_DONE_RE = re.compile(r"^;\s*Processed by klipper_estimator\b")
-DONE_MARKER = "; Processed by ifs_estimator %s"
 # Блоковое удаление прежних DONE-маркеров: re.MULTILINE по целому блоку (C),
 # а не построчный `in`-тест + регексп на каждой из миллионов строк. Замер на
 # принтере: построчный обход 40 МБ ~19 с, блочный -- доли секунды.
@@ -177,21 +167,21 @@ def real_binary(argv0):
     return None
 
 
-def swap_script(argv0):
-    """Путь к ifs-swap-time.py: из окружения, затем рядом с обёрткой."""
-    env = os.environ.get(SWAP_SCRIPT_ENV)
-    if env and os.path.isfile(env):
-        return env
+def stage_script(argv0, env, name):
+    """Путь к скрипту этапа: из окружения, затем рядом с обёрткой."""
+    path = os.environ.get(env)
+    if path and os.path.isfile(path):
+        return path
     here = os.path.abspath(argv0)
-    cand = os.path.join(os.path.dirname(here), SWAP_SCRIPT_NAME)
+    cand = os.path.join(os.path.dirname(here), name)
     if os.path.isfile(cand):
         return cand
     return None
 
 
-def swap_version(script):
-    """Версия из __version__ в скрипте анализа (ifs_analyze_file.py), иначе
-    None. Читаем файл, не запуская скрипт: нужна одна строка."""
+def script_version(script):
+    """Версия из __version__ в скрипте этапа, иначе None. Читаем файл, не
+    запуская скрипт: нужна одна строка."""
     if not script:
         return None
     try:
@@ -201,8 +191,17 @@ def swap_version(script):
                 if m:
                     return m.group(1)
     except Exception as e:  # noqa: BLE001
-        log("не удалось прочитать версию ifs-swap-time.py: %s" % e)
+        log("не удалось прочитать версию скрипта: %s" % e)
     return None
+
+
+def load_module(name, script):
+    """Загружает скрипт этапа как модуль (обёртка сама -- не модуль, её имя
+    без .py; имена скриптов через дефис)."""
+    spec = importlib.util.spec_from_file_location(name, script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _clean(text):
@@ -308,64 +307,6 @@ def wait_for_choice(watcher, timeout):
     return None
 
 
-def total_minutes(gcode):
-    """Минуты из первого M73 ... R<минуты> после пересчёта, иначе None."""
-    try:
-        with open(gcode, "r", errors="replace") as f:
-            for line in f:
-                m = re.match(r"\s*M73\b.*\bR([0-9]+)\b", line)
-                if m:
-                    return int(m.group(1))
-    except Exception:  # noqa: BLE001
-        return None
-    return None
-
-
-def processed_version(gcode):
-    """Версия из маркера '; Processed by ifs_estimator <v>' в хвосте файла,
-    иначе None. Только хвост (как Moonraker для своего маркера)."""
-    try:
-        size = os.path.getsize(gcode)
-        with open(gcode, "rb") as f:
-            if size > TAIL_BYTES:
-                f.seek(size - TAIL_BYTES)
-            tail = f.read().decode("utf-8", "replace")
-    except Exception as e:  # noqa: BLE001
-        log("не удалось прочитать хвост файла: %s" % e)
-        return None
-    for line in tail.splitlines():
-        m = DONE_MARKER_RE.match(line.strip())
-        if m:
-            return m.group(1)
-    return None
-
-
-def _tail(gcode):
-    """Текст хвоста файла (до TAIL_BYTES), иначе None."""
-    try:
-        size = os.path.getsize(gcode)
-        with open(gcode, "rb") as f:
-            if size > TAIL_BYTES:
-                f.seek(size - TAIL_BYTES)
-            return f.read().decode("utf-8", "replace")
-    except Exception as e:  # noqa: BLE001
-        log("не удалось прочитать хвост файла: %s" % e)
-        return None
-
-
-def already_processed(gcode):
-    """True, если в хвосте файла есть метка klipper_estimator ИЛИ
-    ifs_estimator -- файл уже оценивался (этап 1.2 ТЗ)."""
-    tail = _tail(gcode)
-    if tail is None:
-        return False
-    for line in tail.splitlines():
-        s = line.strip()
-        if DONE_MARKER_RE.match(s) or KLIPPER_DONE_RE.match(s):
-            return True
-    return False
-
-
 def _fmt_duration(seconds):
     """Секунды -> '2ч 13м 45с' без ведущих нулевых единиц (решение Q3)."""
     seconds = int(round(seconds))
@@ -445,11 +386,12 @@ def _drop_marker_blocks(src, dst, drop_re_m, block=_BLOCK_BYTES):
 
 
 def write_done_marker(gcode, version):
-    """Дописывает маркер '; Processed by ifs_estimator <v>' в конец, убрав
-    прежние такие же. Блочно: старые маркеры вырезаются регекспом по целому
-    блоку (C), файл не поднимается в память -- прежний read().splitlines()
-    строил список из миллионов str и падал по OOM (баг 2). Пишем атомарно
-    (временный + os.replace), чтобы обрыв не оставил файл битым."""
+    """Этап 4: дописывает маркер '; Processed by ifs_estimator <v>' в конец,
+    убрав прежние такие же. Блочно: старые маркеры вырезаются регекспом по
+    целому блоку (C), файл не поднимается в память -- прежний
+    read().splitlines() строил список из миллионов str и падал по OOM
+    (баг 2). Пишем атомарно (временный + os.replace), чтобы обрыв не оставил
+    файл битым."""
     tmp = "%s.kiln-est.%d.tmp" % (gcode, os.getpid())
     try:
         _drop_marker_blocks(gcode, tmp, DONE_MARKER_DROP_RE_M)
@@ -464,33 +406,14 @@ def write_done_marker(gcode, version):
             pass
 
 
-def _kill(proc):
-    try:
-        proc.kill()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        proc.wait(timeout=5)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def load_analyze_mod(script):
-    """Загружает ifs_analyze_file.py как модуль (обёртка сама -- не модуль,
-    её имя без .py)."""
-    spec = importlib.util.spec_from_file_location("ifs_analyze_file", script)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def run(real, args):
     return subprocess.run([real] + args).returncode
 
 
 def run_estimate(real, args, gcode, version):
-    """Этап 3: настоящий post-process -> окно 'Время печати: <...>' ->
-    маркер '; Processed by ifs_estimator <v>' в конец файла."""
+    """Этап 3: настоящий post-process (окно 'Подсчёт времени печати...').
+    Этап 4: маркер '; Processed by ifs_estimator <v>' в конец файла и окно
+    'Время печати: <...>'."""
     prompt_show("Подсчёт времени печати...")
     rc = run(real, args)
     if rc != 0:
@@ -535,8 +458,10 @@ def main(argv):
     if sub != "post-process":
         return run(real, args)
 
-    script = swap_script(argv0)
-    version = swap_version(script)
+    stage1_script = stage_script(argv0, STAGE1_ENV, STAGE1_NAME)
+    stage2_script = stage_script(argv0, STAGE2_ENV, STAGE2_NAME)
+    # Версия для маркера: из модуля анализа (этап 2), иначе этап 1.
+    version = script_version(stage2_script) or script_version(stage1_script)
     name = os.path.basename(gcode)
 
     # --- Этап 1.1: окно чтения ---------------------------------------------
@@ -544,8 +469,27 @@ def main(argv):
                 buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
     watcher = PressWatcher((CANCEL_TOKEN,))
 
-    # --- Этап 1.2: проверка конца файла на метки ---------------------------
-    if already_processed(gcode):
+    # --- Этап 1: хвост за один проход (метка, типы, цвета, число смен) -----
+    if stage1_script is None:
+        log("analyze_file.py не найден, работаю без времени смены")
+        return run_estimate(real, args, gcode, version)
+    prompt_show("Анализ файла — %s..." % name,
+                buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
+    try:
+        s1 = load_module("analyze_file", stage1_script)
+        meta = s1.read_meta(gcode)
+    except Exception as e:  # noqa: BLE001
+        log("не удалось прочитать хвост файла: %s" % e)
+        prompt_show("Не удалось прочитать файл; пересчитываю без времени "
+                    "смены.")
+        return run_estimate(real, args, gcode, version)
+
+    if watcher.poll():
+        prompt_show("Отменено: файл не изменён.")
+        return 0
+
+    # --- Этап 1.2: проверка хвоста на метки --------------------------------
+    if meta["processed"]:
         prompt_show(
             "Оценка времени в этом файле уже произведена.",
             buttons=[("Повторить", "RESPOND MSG=%s" % REDO_TOKEN, "primary"),
@@ -556,35 +500,12 @@ def main(argv):
             prompt_show("Отменено: файл не изменён.")
             return 0
         # Повторить = пересчитать заново: продолжаем (inject идемпотентен).
-    elif watcher.poll():
-        prompt_show("Отменено: файл не изменён.")
-        return 0
 
-    # --- Этап 1.3: анализ начала файла (филаменты и их типы) ---------------
-    if script is None:
-        log("ifs_analyze_file.py не найден, работаю без времени смены")
-        return run_estimate(real, args, gcode, version)
-    # Окно прогресса ПЕРЕД длительным разбором файла: без него на экране
-    # остаётся прежнее окно ("Чтение файла" или "уже произведена"), пока идёт
-    # полный проход файла, и это выглядит как зависание (баг 1).
-    prompt_show("Анализ файла — %s..." % name,
-                buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
-    try:
-        mod = load_analyze_mod(script)
-        res = mod.analyze_file(gcode, log=log)
-    except Exception as e:  # noqa: BLE001
-        log("анализ не удался: %s" % e)
-        prompt_show("Не удалось прочитать файл; пересчитываю без времени "
-                    "смены.")
-        return run_estimate(real, args, gcode, version)
-
-    if watcher.poll():
-        prompt_show("Отменено: файл не изменён.")
-        return 0
-
-    n_fil = res.get("n_filaments", 1)
-    distinct = res.get("distinct_types") or []
-    ftype = res.get("type") or ""
+    # --- Этап 1.3: вариант A/B/C по хвосту (без полного прохода) -----------
+    types = meta["types"] or []
+    ftype = s1.norm_type(types[0]) if types else ""
+    distinct = sorted({t for t in (s1.norm_type(x) for x in types) if t})
+    declared = meta["swaps"]
 
     # Вариант В: в файле филаменты разных типов -- работа не продолжается.
     if len(distinct) > 1:
@@ -592,13 +513,15 @@ def main(argv):
                     "Оценка времени невозможна." % ", ".join(distinct))
         return 0
 
-    # Вариант А: один филамент (одноцветная печать) -> сразу этап 3.
-    if n_fil <= 1 or res.get("swaps", 0) == 0:
+    # Вариант А: один филамент (одноцветная печать; слайсер не заявил смен) ->
+    # сразу этап 3.
+    if not declared:
         return run_estimate(real, args, gcode, version)
 
     # Вариант Б: несколько филаментов одного типа. Нет калибровки -- окно с
     # предупреждением [Продолжить/Отмена]; есть -- сразу этап 2.
-    if not res.get("calibrated"):
+    times_map, calibrated = s1.get_times(ftype)
+    if not calibrated:
         ft = ftype or "?"
         prompt_show(
             "Калибровка для %s отсутствует! Оценка времени будет "
@@ -612,6 +535,10 @@ def main(argv):
             prompt_show("Отменено: файл не изменён.")
             return 0
 
+    if stage2_script is None:
+        log("ifs-swap-time.py не найден, работаю без времени смены")
+        return run_estimate(real, args, gcode, version)
+
     # --- Этап 2: расчёт времени смены и вставка/обновление меток -----------
     prompt_show("Анализ работы IFS...",
                 buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
@@ -619,13 +546,15 @@ def main(argv):
         prompt_show("Отменено: файл не изменён.")
         return 0
     try:
-        n = mod.inject_markers(gcode, res["per_swap"])
+        s2 = load_module("ifs_swap_time", stage2_script)
+        res = s2.analyze_file(gcode, meta=meta, log=log)
+        n = s2.inject_markers(gcode, res["per_swap"])
         log("вставлено маркеров: %d" % n)
     except Exception as e:  # noqa: BLE001
-        log("не удалось вставить маркеры: %s" % e)
+        log("не удалось посчитать время смены: %s" % e)
         prompt_show("Не удалось посчитать время смены; пересчитываю без него.")
 
-    # --- Этап 3: подсчёт времени печати ------------------------------------
+    # --- Этапы 3-4: подсчёт времени печати и результат ---------------------
     return run_estimate(real, args, gcode, version)
 
 

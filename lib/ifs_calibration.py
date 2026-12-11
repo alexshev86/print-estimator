@@ -4,7 +4,7 @@
 
 Replaces the simulated swap time with values measured on the printer
 (PLAN-calibration.md). This module measures and stores the times; the file
-analysis lives in ifs_analyze_file.py, the orchestration in print_estimator.py.
+analysis lives in analyze_file.py, the orchestration in print_estimator.py.
 
 Stage 1.1: the prerequisites check. A calibration run needs at least TWO
 slots loaded with the SAME filament type (colour does not matter: the slot

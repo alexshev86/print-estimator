@@ -14,7 +14,8 @@
 # and moonraker.conf of this plugin sets platform: linux, so the path is
 # the one below. The wrapper is installed under the name [analysis]
 # calls; the real binary sits next to it as .real (the wrapper finds it
-# by suffix), and ifs-swap-time.py sits next to that (found by name).
+# by suffix), and the stage scripts (analyze_file.py = stage 1,
+# ifs-swap-time.py = stage 2) sit next to that (found by name).
 
 set -eu
 
@@ -23,9 +24,9 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 WRAPPER="klipper_estimator_linux"        # our wrapper, the name Moonraker calls
 REAL="klipper_estimator_linux.real"      # the real klipper_estimator binary
-SWAP="ifs-swap-time.py"                  # classification: scan/colors/flush_volume
+ANALYZE="analyze_file.py"                # stage 1: tail (types/colors/marker)
+SWAP="ifs-swap-time.py"                  # stage 2: scan/classify + markers
 CALIB="ifs_calibration.py"               # calibration store + measurement
-ANALYZE="ifs_analyze_file.py"            # file analysis: types/swaps + markers
 
 log() { echo "print-estimator: $*"; }
 
@@ -55,5 +56,5 @@ chmod 0644 "$DEST/$SWAP" "$DEST/$CALIB" "$DEST/$ANALYZE"
 # fails with "Permission denied" on those files.
 chown -R klipper:klipper "$DEST"
 
-log "installed $WRAPPER, $REAL, $SWAP, $CALIB and $ANALYZE in $DEST (owner klipper:klipper)"
+log "installed $WRAPPER, $REAL, $ANALYZE, $SWAP and $CALIB in $DEST (owner klipper:klipper)"
 exit 0
