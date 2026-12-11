@@ -469,8 +469,8 @@ def main(argv):
     if stage1_script is None:
         log("analyze_file.py не найден, работаю без времени смены")
         return run_estimate(real, args, gcode, version)
-    prompt_show("Анализ файла — %s..." % name,
-                buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
+    #prompt_show("Анализ файла — %s..." % name,
+                #buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
     try:
         s1 = load_module("analyze_file", stage1_script)
         meta = s1.read_meta(gcode)
