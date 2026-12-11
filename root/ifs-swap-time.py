@@ -883,7 +883,7 @@ def _tool_change(code):
     return int(code[1:k])
 
 
-def _scan(iterable):
+def _scan(iterable, coords=True):
     """Общий разбор строк G-кода. iterable выдаёт пары (lineno, raw).
     Возвращает (changes, declared, objects). Каждая смена — кортеж
     (old, new, x, y, z, layer, lineno): old/new — инструменты T, (x,y,z) —
@@ -892,6 +892,11 @@ def _scan(iterable):
     отличная от активного инструмента; первая T-строка лишь задаёт
     инструмент. objects — полигоны из EXCLUDE_OBJECT_DEFINE (для _at_print_ok).
     Также читает 'total filament change = N'.
+
+    coords=False — только смены T: не разбираем координаты/слои/полигоны и
+    не читаем declared. analyze_file использует лишь old/new/lineno, а разбор
+    G-строк (code.split() на каждой) -- главный расход на больших файлах;
+    в этом режиме нет-T строки пропускаются сразу, без find/strip.
 
     Оптимизировано: без регекспов в горячем цикле (ручной разбор), а дорогие
     шаблоны слоя/полигона — только после дешёвого предфильтра по подстроке."""
@@ -906,38 +911,45 @@ def _scan(iterable):
         line = raw.rstrip("\r\n")
         if not line:
             continue
-        if line[0] == ";":
-            i = line.find(_DECL_TAG)
-            if i >= 0:
-                j = line.find("=", i)
-                if j >= 0:
-                    n = len(line)
-                    k = j + 1
-                    while k < n and line[k] in " \t":
-                        k += 1
-                    d0 = k
-                    while k < n and line[k].isdigit():
-                        k += 1
-                    if k > d0:
-                        declared = int(line[d0:k])
+        c0 = line[0]
+        if c0 == ";":
+            if coords:
+                i = line.find(_DECL_TAG)
+                if i >= 0:
+                    j = line.find("=", i)
+                    if j >= 0:
+                        n = len(line)
+                        k = j + 1
+                        while k < n and line[k] in " \t":
+                            k += 1
+                        d0 = k
+                        while k < n and line[k].isdigit():
+                            k += 1
+                        if k > d0:
+                            declared = int(line[d0:k])
             continue
+        if not coords and c0 != "T" and c0 not in " \t":
+            continue                   # нет-T строку не разбираем вовсе
         h = line.find(";")
         code = (line[:h] if h >= 0 else line).strip()
         if not code:
             continue
-        if _LAYER_TAG in code:
-            m = LAYER_CMD.search(code)
-            if m:
-                layer = int(m.group(1))
-        if _OBJ_TAG in code and _POLY_TAG in code:
-            m = POLY_CMD.search(code)
-            if m:
-                try:
-                    objects.append(json.loads(m.group(1)))
-                except ValueError:
-                    pass
+        if coords:
+            if _LAYER_TAG in code:
+                m = LAYER_CMD.search(code)
+                if m:
+                    layer = int(m.group(1))
+            if _OBJ_TAG in code and _POLY_TAG in code:
+                m = POLY_CMD.search(code)
+                if m:
+                    try:
+                        objects.append(json.loads(m.group(1)))
+                    except ValueError:
+                        pass
         c0 = code[0]
         if c0 == "G":
+            if not coords:
+                continue
             if code == "G91":
                 rel = True
             elif code == "G90":
@@ -971,16 +983,16 @@ def _scan(iterable):
     return changes, declared, objects
 
 
-def scan_changes(path):
-    """Разбор файла по пути; см. _scan."""
+def scan_changes(path, coords=True):
+    """Разбор файла по пути; см. _scan. coords=False -- только смены T."""
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return _scan(enumerate(fh, 1))
+        return _scan(enumerate(fh, 1), coords)
 
 
-def scan_lines(lines):
+def scan_lines(lines, coords=True):
     """Разбор уже прочитанных строк (например, после strip_markers); см.
-    _scan. Номера строк — по этому списку."""
-    return _scan(enumerate(lines, 1))
+    _scan. Номера строк — по этому списку. coords=False -- только смены T."""
+    return _scan(enumerate(lines, 1), coords)
 
 
 # ---------------------------------------------------------------------------
@@ -992,25 +1004,74 @@ def scan_lines(lines):
 # ';'-разделитель и снимаем кавычки так же, как он.
 _FILE_COLOUR_RE = re.compile(r"^\s*;\s*filament_colour\s*=\s*(.*)$")
 
+# Метаданные слайсера лежат в ХВОСТЕ файла: OrcaSlicer 2.5 пишет CONFIG_BLOCK
+# (filament_colour, filament_type, ...) в самый конец, после всего тела. В
+# голове их нет, поэтому ищем только в последних _META_TAIL_BYTES байтах.
+# Читаем ПОТОКОВО, блоками по _META_BLOCK байт: весь хвост в память не
+# поднимается (память O(блок), а не O(размер хвоста)) -- важно на файлах в
+# сотни МБ при 238 МБ RAM. Прежний вариант (fh.read()+splitlines()) строил
+# список из сотен тысяч str и давал пик ~30 МБ на каждый вызов.
+_META_TAIL_BYTES = int(os.environ.get("KILN_META_TAIL_BYTES", "8000000"))
+_META_BLOCK = int(os.environ.get("KILN_META_BLOCK", "65536"))
+
+
+def _iter_tail_lines(path, nbytes=None, block=None):
+    """Лениво выдаёт строки хвоста (последние nbytes байт) от начала хвоста к
+    концу, читая файл блоками по block байт. Память O(block + длина строки).
+    Если хвост начат не с начала файла, первая (возможно обрезанная) строка
+    отбрасывается."""
+    if nbytes is None:
+        nbytes = _META_TAIL_BYTES
+    if block is None:
+        block = _META_BLOCK
+    try:
+        size = os.path.getsize(path)
+        fh = open(path, "rb")
+    except OSError:
+        return
+    with fh:
+        start = size - nbytes if size > nbytes else 0
+        fh.seek(start)
+        drop = start > 0          # первая строка хвоста может быть обрезана
+        buf = b""
+        pos = 0                   # индекс в buf (без пересоздания буфера)
+        while True:
+            chunk = fh.read(block)
+            if not chunk:
+                break
+            if pos:
+                buf = buf[pos:]   # сдвиг один раз на блок, а не на строку
+                pos = 0
+            buf += chunk
+            while True:
+                nl = buf.find(b"\n", pos)
+                if nl < 0:
+                    break
+                line = buf[pos:nl]
+                pos = nl + 1
+                if drop:
+                    drop = False
+                    continue
+                yield line.decode("utf-8", "replace")
+        if pos < len(buf) and not drop:
+            yield buf[pos:].decode("utf-8", "replace")
+
 
 def parse_file_colors(path, limit=200000):
-    """Цвета инструментов из '; filament_colour = ...' в голове файла.
+    """Цвета инструментов из '; filament_colour = ...' в ХВОСТЕ файла.
     Возвращает (colors, src): colors — список '#RRGGBB' по номеру инструмента
     T<n> (T0 первый), src — 'filament_colour' либо None, если строки нет.
     Источник — тот же, что у Klipper (IFS._parse_file_filaments): только
-    filament_colour, без extruder_colour. limit — предел числа строк."""
+    filament_colour, без extruder_colour. limit сохранён для совместимости
+    вызовов и больше не используется."""
     fc = None
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for i, raw in enumerate(fh):
-            if i > limit:
-                break
-            line = raw.rstrip("\r\n")
-            if not line.startswith(";"):
-                continue
-            m = _FILE_COLOUR_RE.match(line)
-            if m:
-                fc = m.group(1).strip()
-                break
+    for line in _iter_tail_lines(path):
+        if "filament_colour" not in line:
+            continue
+        m = _FILE_COLOUR_RE.match(line)
+        if m:
+            fc = m.group(1).strip()
+            break
     if fc:
         return [c.strip().strip('"') for c in fc.split(";")], "filament_colour"
     return [], None
@@ -1051,6 +1112,19 @@ def fmt_time(sec):
 TAG = "KILN_OVERHEAD"
 MARKER_RE = re.compile(r"^;\s*ESTIMATOR_ADD_TIME\s+[\d.]+\s+" + TAG + r"\s*$")
 MARKER = "; ESTIMATOR_ADD_TIME {secs:.3f} " + TAG
+# Байтовые версии: вставка маркеров идёт в бинарном режиме (без decode/encode
+# на каждой из миллионов строк -- быстрее на больших файлах).
+MARKER_RE_B = re.compile(rb"^;\s*ESTIMATOR_ADD_TIME\s+[\d.]+\s+"
+                         + TAG.encode() + rb"\s*$")
+MARKER_FMT_B = b"; ESTIMATOR_ADD_TIME %.3f " + TAG.encode()
+MARKER_LINE_B = MARKER_FMT_B + b"\n"
+# Блочное удаление прежних маркеров: re.MULTILINE по целому блоку (C), а не
+# построчный `in`-тест + регексп на каждой из миллионов строк (замер на
+# принтере: построчный обход 40 МБ ~19 с, блочный -- доли секунды).
+MARKER_DROP_RE_M_B = re.compile(rb"^[ \t]*;[ \t]*ESTIMATOR_ADD_TIME[ \t]+"
+                                rb"[\d.]+[ \t]+" + TAG.encode()
+                                + rb"[ \t]*\r?\n", re.M)
+_BLOCK_BYTES = 1 << 20
 
 
 def strip_markers(lines):
@@ -1089,29 +1163,103 @@ def write_atomic(path, lines):
     os.replace(tmp, path)
 
 
+def _is_drop_marker_b(raw):
+    """Строка -- прежний маркер KILN_OVERHEAD (strip() + ^...$)."""
+    return MARKER_RE_B.match(raw.strip()) is not None
+
+
+def _rewrite_markers(src, dst, points, fmt, block=_BLOCK_BYTES):
+    """Блочная перезапись: удаляет прежние маркеры KILN_OVERHEAD и вставляет
+    fmt % seconds сразу после каждой строки из points (lineno -> seconds).
+    Строки нормализуются к '\\n' (как прежний построчный rstrip+write).
+    Побайтово эквивалентна построчной реализации (см. tests/proto_rewrite.py),
+    но тяжёлую работу делает C (finditer по блоку для удаления, count/find для
+    смещений). Память O(block). Возвращает число вставленных маркеров."""
+    targets = sorted(points)
+    n = len(targets)
+    ti = 0
+    lineno = 0
+    buf = b""
+    written = 0
+    with open(src, "rb") as r, open(dst, "wb") as w:
+        while True:
+            chunk = r.read(block)
+            if not chunk:
+                break
+            buf += chunk
+            nl = buf.rfind(b"\n")
+            if nl < 0:
+                continue
+            data = buf[:nl + 1]
+            buf = buf[nl + 1:]
+            first = lineno + 1
+            last = first + data.count(b"\n") - 1
+
+            events = []                       # (offset, kind, payload)
+            for m in MARKER_DROP_RE_M_B.finditer(data):
+                events.append((m.start(), 0, None))   # drop start
+                events.append((m.end(), 1, None))     # drop end
+            while ti < n and targets[ti] < first:
+                ti += 1
+            tpos = 0
+            tcur = first
+            j = ti
+            while j < n and targets[j] <= last:
+                t = targets[j]
+                while tcur <= t:
+                    tpos = data.find(b"\n", tpos) + 1
+                    tcur += 1
+                events.append((tpos, 2, points[t]))
+                j += 1
+
+            rank = {1: 0, 2: 1, 0: 2}
+            events.sort(key=lambda e: (e[0], rank[e[1]]))
+            cur = 0
+            in_drop = False
+            for off, kind, val in events:
+                if kind == 0:                 # начало удаляемого маркера
+                    if not in_drop:
+                        w.write(data[cur:off].replace(b"\r\n", b"\n"))
+                        in_drop = True
+                    cur = off
+                elif kind == 1:               # конец удаляемого маркера
+                    if in_drop:
+                        in_drop = False
+                        cur = off
+                else:                         # вставка
+                    ls = data.rfind(b"\n", 0, off - 1) + 1
+                    if not _is_drop_marker_b(data[ls:off]):
+                        if not in_drop:
+                            w.write(data[cur:off].replace(b"\r\n", b"\n"))
+                            w.write(fmt % val)
+                            written += 1
+                    cur = off
+            if not in_drop:
+                w.write(data[cur:].replace(b"\r\n", b"\n"))
+            lineno = last
+        if buf:
+            lineno += 1
+            raw = buf
+            if not _is_drop_marker_b(raw):
+                w.write(raw.rstrip(b"\r\n") + b"\n")
+                if lineno in points:
+                    w.write(fmt % points[lineno])
+                    written += 1
+    return written
+
+
 def inject_to_file(src, dst, changes, secs):
-    """Потоковая вставка маркеров ESTIMATOR_ADD_TIME: читает src построчно и
+    """Потоковая вставка маркеров ESTIMATOR_ADD_TIME: читает src блоками и
     пишет dst через временный рядом, затем os.replace (атомарно). В память
-    попадает не файл целиком, а одна строка, поэтому большие G-код (десятки
-    МБ) больше не упираются в OOM: прежний вариант читал весь файл в список
-    строк (fh.read().splitlines()) и падал по signal 9 на принтере с 238 МБ
-    RAM. Прежние маркеры KILN_OVERHEAD по пути выбрасываются (идемпотентно),
-    новый ставится сразу после строки T<N>. Номера строк берём из уже
-    готового разбора (changes посчитаны по исходному файлу)."""
+    попадает не файл целиком, а один блок, поэтому большие G-код (десятки МБ)
+    больше не упираются в OOM: прежний вариант читал весь файл в список строк
+    (fh.read().splitlines()) и падал по signal 9 на принтере с 238 МБ RAM.
+    Прежние маркеры KILN_OVERHEAD по пути выбрасываются (идемпотентно),
+    новый ставится сразу после строки T<N>. Номера строк берём из уже готового
+    разбора (changes посчитаны по исходному файлу)."""
     sec_by_ln = {ch[-1]: t for ch, t in zip(changes, secs)}
     tmp = "%s.kiln-ifs.%d.tmp" % (dst, os.getpid())
-    with open(src, "r", encoding="utf-8", errors="replace") as fh, \
-            open(tmp, "wb") as out:
-        for lineno, raw in enumerate(fh, 1):
-            line = raw.rstrip("\r\n")
-            if "ESTIMATOR_ADD_TIME" in line and MARKER_RE.match(line.strip()):
-                continue
-            out.write(line.encode("utf-8"))
-            out.write(b"\n")
-            t = sec_by_ln.get(lineno)
-            if t is not None:
-                out.write(MARKER.format(secs=t).encode("utf-8"))
-                out.write(b"\n")
+    _rewrite_markers(src, tmp, sec_by_ln, MARKER_LINE_B)
     os.replace(tmp, dst)
 
 

@@ -94,17 +94,91 @@ def load_swap_module(path=None):
                        % ", ".join(str(c) for c in cands))
 
 
-def parse_file_types(path, limit=200000):
-    """Filament types per tool from '; filament_type = A;B' in the header."""
-    types = []
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for i, line in enumerate(fh):
-            if i >= limit:
+# Слайсеры кладут метаданные в ХВОСТ файла: OrcaSlicer 2.5 пишет CONFIG_BLOCK
+# (filament_type, filament_colour) в самый конец, после тела. Тип и цвет ищем
+# только в последних _META_TAIL_BYTES байтах, читая ПОТОКОВО блоками по
+# _META_BLOCK байт: весь хвост в память не поднимается (память O(блок), а не
+# O(размер хвоста)). Прежний вариант (fh.read()+splitlines()) строил список из
+# сотен тысяч str -- на файлах в сотни МБ это критично при 238 МБ RAM.
+_META_TAIL_BYTES = int(os.environ.get("KILN_META_TAIL_BYTES", "8000000"))
+_META_BLOCK = int(os.environ.get("KILN_META_BLOCK", "65536"))
+_COLOUR_RE = re.compile(r"^\s*;\s*filament_colour\s*=\s*(.*)$", re.I)
+
+
+def _iter_tail_lines(path, nbytes=None, block=None):
+    """Лениво выдаёт строки хвоста (последние nbytes байт) от начала хвоста к
+    концу, читая файл блоками по block байт. Память O(block + длина строки).
+    Если хвост начат не с начала файла, первая (возможно обрезанная) строка
+    отбрасывается."""
+    if nbytes is None:
+        nbytes = _META_TAIL_BYTES
+    if block is None:
+        block = _META_BLOCK
+    try:
+        size = os.path.getsize(path)
+        fh = open(path, "rb")
+    except OSError:
+        return
+    with fh:
+        start = size - nbytes if size > nbytes else 0
+        fh.seek(start)
+        drop = start > 0          # первая строка хвоста может быть обрезана
+        buf = b""
+        pos = 0                   # индекс в buf (без пересоздания буфера)
+        while True:
+            chunk = fh.read(block)
+            if not chunk:
                 break
+            if pos:
+                buf = buf[pos:]   # сдвиг один раз на блок, а не на строку
+                pos = 0
+            buf += chunk
+            while True:
+                nl = buf.find(b"\n", pos)
+                if nl < 0:
+                    break
+                line = buf[pos:nl]
+                pos = nl + 1
+                if drop:
+                    drop = False
+                    continue
+                yield line.decode("utf-8", "replace")
+        if pos < len(buf) and not drop:
+            yield buf[pos:].decode("utf-8", "replace")
+
+
+def parse_file_types(path, limit=200000):
+    """Filament types per tool from '; filament_type = A;B' in the file's tail
+    (limit kept for call compatibility, unused)."""
+    types = []
+    for line in _iter_tail_lines(path):
+        if "filament_type" not in line:
+            continue
+        m = FIL_TYPE_RE.match(line)
+        if m:
+            types = [t.strip() for t in m.group(1).split(";")]
+    return types
+
+
+def parse_meta(path, nbytes=None):
+    """(types, colors) из ХВОСТА файла за ОДИН проход: filament_type и
+    filament_colour. Прежний анализ читал хвост дважды (типы + цвета) --
+    двойная работа. Останавливаемся, как только найдено и то, и другое."""
+    types = []
+    colors = []
+    for line in _iter_tail_lines(path, nbytes):
+        if not types and "filament_type" in line:
             m = FIL_TYPE_RE.match(line)
             if m:
                 types = [t.strip() for t in m.group(1).split(";")]
-    return types
+        if not colors and "filament_colour" in line:
+            m = _COLOUR_RE.match(line)
+            if m:
+                colors = [c.strip().strip('"')
+                          for c in m.group(1).split(";")]
+        if types and colors:
+            break
+    return types, colors
 
 
 def classify_rounds(mod, alg, c_old, c_new, threshold):
@@ -133,11 +207,10 @@ def analyze_file(path, ifs_py=DEFAULT_IFS_PY, calib_path=None,
     """
     mod = load_swap_module()
     alg = mod.load_algorithm(ifs_py)
-    colors, _src = mod.parse_file_colors(path)
-    types = parse_file_types(path)
+    types, colors = parse_meta(path)
     ftype = norm_type(types[0]) if types else ""
     distinct = sorted({t for t in (norm_type(x) for x in types) if t})
-    changes, _decl, _obj = mod.scan_changes(path)
+    changes, _decl, _obj = mod.scan_changes(path, coords=False)
     tools = set()
     for ch in changes:
         tools.add(ch[0])
@@ -170,23 +243,125 @@ def analyze_file(path, ifs_py=DEFAULT_IFS_PY, calib_path=None,
             "warn": warn}
 
 
+# Байтовая версия маркера: вставка идёт в бинарном режиме (без decode/encode
+# на каждой из миллионов строк -- быстрее на больших файлах).
+MARKER_RE_B = re.compile(rb"ESTIMATOR_ADD_TIME.*" + TAG.encode())
+MARKER_FMT_B = b"; ESTIMATOR_ADD_TIME %.2f " + TAG.encode() + b"\n"
+
+# Старые маркеры KILN_OVERHEAD убираем ЦЕЛЫМИ БЛОКАМИ силами C (re.MULTILINE
+# .finditer), а вставки считаем по смещениям. Построчный обход 1.5 млн строк
+# Python + `in`-тест на каждой строке стоил ~8 с на 40 МБ; блочная обработка --
+# доли секунды (замер на принтере: 23.2 с -> 7.3 с на файле 42 МБ).
+_DROP_RE_B = re.compile(rb"^;\s*ESTIMATOR_ADD_TIME\s+[\d.]+\s+"
+                        + TAG.encode() + rb"\s*$")
+_DROP_RE_M_B = re.compile(rb"^[ \t]*;[ \t]*ESTIMATOR_ADD_TIME[ \t]+[\d.]+[ \t]+"
+                          + TAG.encode() + rb"[ \t]*\r?\n", re.M)
+_BLOCK_BYTES = 1 << 20
+
+
+def _is_drop_marker(raw):
+    """Строка -- прежний маркер KILN_OVERHEAD (сравнение как в построчном
+    коде: strip() + ^...$)."""
+    return _DROP_RE_B.match(raw.strip()) is not None
+
+
+def _emit(w, data, a, b, normalize):
+    seg = data[a:b]
+    if normalize:
+        seg = seg.replace(b"\r\n", b"\n")
+    w.write(seg)
+
+
+def _rewrite_markers(src, dst, points, fmt, normalize=False, block=_BLOCK_BYTES):
+    """Блочная перезапись: удаляет прежние маркеры и вставляет fmt % seconds
+    сразу после каждой строки из points (lineno -> seconds). Побайтово
+    эквивалентна построчной реализации (см. tests/proto_rewrite.py), но тяжёлую
+    работу делает C: finditer по блоку для удаления, count/find для смещений.
+    Память O(block). Возвращает число вставленных маркеров."""
+    targets = sorted(points)
+    n = len(targets)
+    ti = 0
+    lineno = 0
+    buf = b""
+    written = 0
+    with open(src, "rb") as r, open(dst, "wb") as w:
+        while True:
+            chunk = r.read(block)
+            if not chunk:
+                break
+            buf += chunk
+            nl = buf.rfind(b"\n")
+            if nl < 0:
+                continue
+            data = buf[:nl + 1]
+            buf = buf[nl + 1:]
+            first = lineno + 1
+            last = first + data.count(b"\n") - 1
+
+            events = []                       # (offset, kind, payload)
+            for m in _DROP_RE_M_B.finditer(data):
+                events.append((m.start(), 0, None))   # drop start
+                events.append((m.end(), 1, None))     # drop end
+            while ti < n and targets[ti] < first:
+                ti += 1
+            tpos = 0
+            tcur = first
+            j = ti
+            while j < n and targets[j] <= last:
+                t = targets[j]
+                while tcur <= t:
+                    tpos = data.find(b"\n", tpos) + 1
+                    tcur += 1
+                events.append((tpos, 2, points[t]))
+                j += 1
+
+            # при равном offset: drop-end, insert, drop-start
+            rank = {1: 0, 2: 1, 0: 2}
+            events.sort(key=lambda e: (e[0], rank[e[1]]))
+            cur = 0
+            in_drop = False
+            for off, kind, val in events:
+                if kind == 0:                 # начало удаляемого маркера
+                    if not in_drop:
+                        _emit(w, data, cur, off, normalize)
+                        in_drop = True
+                    cur = off
+                elif kind == 1:               # конец удаляемого маркера
+                    if in_drop:
+                        in_drop = False
+                        cur = off
+                else:                         # вставка
+                    ls = data.rfind(b"\n", 0, off - 1) + 1
+                    if not _is_drop_marker(data[ls:off]):
+                        if not in_drop:
+                            _emit(w, data, cur, off, normalize)
+                            w.write(fmt % val)
+                            written += 1
+                    cur = off
+            if not in_drop:
+                _emit(w, data, cur, len(data), normalize)
+            lineno = last
+        if buf:
+            lineno += 1
+            raw = buf
+            if not _is_drop_marker(raw):
+                line = raw.rstrip(b"\r\n") if normalize else raw
+                w.write(line)
+                if normalize or not raw.endswith(b"\n"):
+                    w.write(b"\n")
+                if lineno in points:
+                    w.write(fmt % points[lineno])
+                    written += 1
+    return written
+
+
 def inject_markers(path, per_swap, log=print):
     """Insert '; ESTIMATOR_ADD_TIME <sec> KILN_OVERHEAD' after each swap's
     T<n> line. Old KILN_OVERHEAD markers are removed (idempotent), the file
     is written atomically. Returns the number of markers written."""
     points = {s["lineno"]: s["seconds"] for s in per_swap}
     tmp = "%s.calib.%d.tmp" % (path, os.getpid())
-    written = 0
-    with open(path, "r", encoding="utf-8", errors="replace") as r, \
-            open(tmp, "w", encoding="utf-8", newline="") as w:
-        for lineno, raw in enumerate(r, 1):
-            if MARKER_RE.search(raw):
-                continue
-            w.write(raw if raw.endswith("\n") else raw + "\n")
-            if lineno in points:
-                w.write("; ESTIMATOR_ADD_TIME %.2f %s\n"
-                        % (points[lineno], TAG))
-                written += 1
+    written = _rewrite_markers(path, tmp, points, MARKER_FMT_B)
     os.replace(tmp, path)
     return written
 

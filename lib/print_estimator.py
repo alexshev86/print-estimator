@@ -137,10 +137,19 @@ POLL_INTERVAL = float(os.environ.get("KILN_ESTIMATOR_POLL", "1.0"))
 # Маркер "файл уже пересчитан print-estimator". Лежит в хвосте файла.
 TAIL_BYTES = 65536
 DONE_MARKER_RE = re.compile(r"^;\s*Processed by ifs_estimator\s+(\S+)\s*$")
+# Байтовая версия: маркер пишем/ищем в бинарном режиме (без decode/encode на
+# каждой из миллионов строк).
+DONE_MARKER_RE_B = re.compile(rb"^;\s*Processed by ifs_estimator\s+(\S+)\s*$")
 # Метка настоящего эстиматора (её пишет .real в конце post-process). По ней
 # (или по DONE_MARKER) видно, что файл уже оценивался -- этап 1.2 ТЗ.
 KLIPPER_DONE_RE = re.compile(r"^;\s*Processed by klipper_estimator\b")
 DONE_MARKER = "; Processed by ifs_estimator %s"
+# Блоковое удаление прежних DONE-маркеров: re.MULTILINE по целому блоку (C),
+# а не построчный `in`-тест + регексп на каждой из миллионов строк. Замер на
+# принтере: построчный обход 40 МБ ~19 с, блочный -- доли секунды.
+DONE_MARKER_DROP_RE_M = re.compile(
+    rb"^[ \t]*;[ \t]*Processed by ifs_estimator[ \t]+\S+[ \t]*\r?\n", re.M)
+_BLOCK_BYTES = 1 << 20
 VERSION_RE = re.compile(r'^\s*__version__\s*=\s*["\']([^"\']+)["\']')
 
 # Строка слайсера "estimated printing time (normal mode) = ..." -- её
@@ -399,22 +408,53 @@ def print_time_text(gcode):
     return None
 
 
+def _drop_marker_blocks(src, dst, drop_re_m, block=_BLOCK_BYTES):
+    """Копирует src в dst, вырезая целые блоки-совпадения drop_re_m
+    (re.MULTILINE). Тяжёлую работу делает C (finditer по блоку), память
+    O(block): не поднимает файл в память и не обходит миллионы строк Python.
+    Возвращает число вырезанных маркеров."""
+    removed = 0
+    with open(src, "rb") as r, open(dst, "wb") as w:
+        buf = b""
+        while True:
+            chunk = r.read(block)
+            if not chunk:
+                break
+            buf += chunk
+            nl = buf.rfind(b"\n")
+            if nl < 0:
+                continue
+            data = buf[:nl + 1]
+            buf = buf[nl + 1:]
+            cur = 0
+            for m in drop_re_m.finditer(data):
+                w.write(data[cur:m.start()])
+                cur = m.end()
+                removed += 1
+            w.write(data[cur:])
+        if buf:
+            # хвост без завершающего '\n': маркер в нём может быть последней
+            # строкой -- тогда вырезаем его (как делал построчный strip());
+            # иначе дописываем строку, добавив недостающий '\n' (как построчный
+            # код), чтобы следующий за ней маркер не склеился.
+            if DONE_MARKER_RE_B.match(buf.strip()):
+                removed += 1
+            else:
+                w.write(buf if buf.endswith(b"\n") else buf + b"\n")
+    return removed
+
+
 def write_done_marker(gcode, version):
     """Дописывает маркер '; Processed by ifs_estimator <v>' в конец, убрав
-    прежние такие же. Пишем атомарно (временный + os.replace), чтобы обрыв не
-    оставил файл битым."""
-    try:
-        with open(gcode, "r", errors="replace") as f:
-            lines = f.read().splitlines()
-    except Exception as e:  # noqa: BLE001
-        log("не удалось прочитать файл для маркера: %s" % e)
-        return
-    lines = [ln for ln in lines if not DONE_MARKER_RE.match(ln.strip())]
-    lines.append(DONE_MARKER % version)
+    прежние такие же. Блочно: старые маркеры вырезаются регекспом по целому
+    блоку (C), файл не поднимается в память -- прежний read().splitlines()
+    строил список из миллионов str и падал по OOM (баг 2). Пишем атомарно
+    (временный + os.replace), чтобы обрыв не оставил файл битым."""
     tmp = "%s.kiln-est.%d.tmp" % (gcode, os.getpid())
     try:
-        with open(tmp, "wb") as f:
-            f.write(("\n".join(lines) + "\n").encode("utf-8"))
+        _drop_marker_blocks(gcode, tmp, DONE_MARKER_DROP_RE_M)
+        with open(tmp, "ab") as w:
+            w.write((DONE_MARKER % version).encode("utf-8") + b"\n")
         os.replace(tmp, gcode)
     except Exception as e:  # noqa: BLE001
         log("не удалось записать маркер: %s" % e)
@@ -524,6 +564,11 @@ def main(argv):
     if script is None:
         log("ifs_analyze_file.py не найден, работаю без времени смены")
         return run_estimate(real, args, gcode, version)
+    # Окно прогресса ПЕРЕД длительным разбором файла: без него на экране
+    # остаётся прежнее окно ("Чтение файла" или "уже произведена"), пока идёт
+    # полный проход файла, и это выглядит как зависание (баг 1).
+    prompt_show("Анализ файла — %s..." % name,
+                buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
     try:
         mod = load_analyze_mod(script)
         res = mod.analyze_file(gcode, log=log)
