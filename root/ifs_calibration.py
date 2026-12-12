@@ -22,6 +22,14 @@ are mapped to T0/T1; the colours are forced to white/black. Everything is
 restored in a `finally` -- also when the user cancels the print or an error
 happens -- so a cancelled calibration never leaves the printer remapped.
 
+Preparation: if the extruder already holds our WHITE slot, it is left in
+place; otherwise the loaded slot is pulled out and WHITE is loaded (one
+IFS_SWAP FORCE=1), so the print always starts from WHITE. Not measured.
+
+Route (four measured swaps): 1) white->black purged, 2) black->white purged,
+3) white->black purged (repeat of 1), 4) black->white NO purge. light_to_dark
+is swap 3 (clean); first_swap_extra = swap1 - swap3.
+
 The interactive flow (Fluidd windows) lives in calibrate_command(): a
 "calibration impossible" window when fewer than two filaments of the type are
 loaded, then a confirmation window with [Continue/Cancel], then the run.
@@ -38,7 +46,7 @@ import sys
 import time
 import urllib.request
 
-__version__ = "0.2"
+__version__ = "0.3"
 
 DEFAULT_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
 HTTP_TIMEOUT = 5.0
@@ -122,6 +130,10 @@ def record_result(res, path=None):
     entry = {k: float(res[k]) for k in TIME_KEYS}
     entry.update({"temp": res.get("temp"), "channels": res.get("channels"),
                   "ts": res.get("ts"), "source": "calibrated"})
+    if res.get("first_swap_extra") is not None:
+        # Cost of the print's first swap (swap1 - swap3). Stored for now,
+        # not used by the estimator yet.
+        entry["first_swap_extra"] = float(res["first_swap_extra"])
     data["types"][ftype] = entry
     save_calibration(data, path)
     return entry
@@ -278,6 +290,19 @@ def post_script(url, script):
         resp.read()
 
 
+def color_arg(col):
+    """A colour value for IFS_SET_COLOR: bare RRGGBB.
+
+    Klipper's G-code parser drops an unquoted '#' (it starts a comment), so
+    `IFS_SET_COLOR CHANNEL=n COLOR=#FFFFFF` arrives as an empty value and
+    silently CLEARS the slot colour (format_color('') -> None). A cleared
+    colour makes ifs.py report `flush volume None` and force two purge rounds
+    for every swap, which is what broke the measured times. Bare hex parses
+    fine (parse_color accepts RRGGBB).
+    """
+    return str(col or "").lstrip("#")
+
+
 def get_print_state(url):
     data = mr_get(url, "/printer/objects/query?print_stats")
     return (data.get("result", {}).get("status", {})
@@ -356,22 +381,33 @@ def measure_swap(url, chan, purge=None, timeout=900.0, poll=0.25):
 
 
 def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
-    """The calibration print: three measured swaps, each wrapped in M118
+    """The calibration print: FOUR measured swaps, each wrapped in M118
     CAL_BEGIN_i/CAL_END_i, the head centred before and after every swap.
 
     Runs AS A PRINT (print_stats.state=printing), so ifs.py behaves exactly
     as in a real print: first_swap_pending, _at_print_ok, allow_pre_cut.
 
-    Swaps 1 and 2 go through the T<tool_a>/T<tool_b> macros -- as in a real
-    print -- so the tool map is used and the purge follows the print logic
-    (no PURGE= argument: T<> carries none). The mapping is set by the caller
-    (set_tool_map): tool_a -> ca (white), tool_b -> cb (black). Swap 3 is a
-    direct no-purge IFS_SWAP (reproducing a real print without purge).
+    The route (the user's spec):
+      1. white->black, purged (T<tool_b>)
+      2. black->white, purged (T<tool_a>)
+      3. white->black, purged (T<tool_b>)  -- identical to 1
+      4. black->white, NO purge (direct IFS_SWAP CHANNEL=ca PURGE=0)
+
+    Swaps 1-3 go through the T<> macros -- as in a real print -- so the tool
+    map is used and the purge follows the print logic (no PURGE= argument:
+    T<> carries none). The mapping is set by the caller (set_tool_map):
+    tool_a -> ca (white), tool_b -> cb (black). Swap 4 is a direct no-purge
+    IFS_SWAP (reproducing a real print without purge).
+
+    Swap 3 repeats swap 1: the caller subtracts it from swap 1 to get the
+    first-swap-in-print extra (first_swap_extra). Only swap 3 is the clean
+    white->black time (swap 1 carries the first_swap_pending penalty).
 
     preload=True inserts an UNMARKED `IFS_SWAP CHANNEL=ca FORCE=1` first:
     the print's first load (as PRINT_START does), filling the nozzle with
-    WHITE when neither slot is in the extruder. Without markers it is never
-    counted as a measured swap.
+    WHITE. The caller passes preload=True only when WHITE is NOT already in
+    the extruder (see run_calibration). Without markers it is never counted
+    as a measured swap.
 
     No PRINT_START (a slicer macro).
     """
@@ -386,7 +422,8 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
         centre()
         lines.append("IFS_SWAP CHANNEL=%d FORCE=1" % ca)
     for i, cmd in enumerate(("T%d" % tool_b, "T%d" % tool_a,
-                             "IFS_SWAP CHANNEL=%d PURGE=0" % cb), 1):
+                             "T%d" % tool_b,
+                             "IFS_SWAP CHANNEL=%d PURGE=0" % ca), 1):
         centre()
         lines.append("M118 CAL_BEGIN_%d" % i)
         lines.append(cmd)
@@ -466,13 +503,19 @@ def run_calibration(url, ftype=None, log=print):
        T0/T1 (so the T<> macros drive the swap, as in a real print) and force
        chan_a=white, chan_b=black. Everything is restored in `finally`, also
        when the print is cancelled or an error happens.
-    3. Write the calibration G-code and run it AS A PRINT, so ifs.py sees
-       print_stats.state=printing and behaves as in a real print. If WHITE is
-       not in the extruder, an unmarked first load (FORCE=1) goes first.
-    4. Measure white->black, black->white (via T0/T1) and no-purge (direct
-       IFS_SWAP) from the M118 markers.
+    3. Preparation: if the extruder already holds our WHITE slot (ca), leave
+       it; otherwise replace the loaded slot with WHITE (one IFS_SWAP FORCE=1
+       -- it cuts + unloads the current slot + loads ca). Not measured.
+    4. Write the calibration G-code and run it AS A PRINT, so ifs.py sees
+       print_stats.state=printing and behaves as in a real print.
+    5. Measure four swaps from the M118 markers:
+         1 white->black (purged), 2 black->white (purged),
+         3 white->black (purged, repeat of 1), 4 black->white (no purge).
+       light_to_dark = swap 3 (clean); dark_to_light = swap 2;
+       no_purge = swap 4; first_swap_extra = swap1 - swap3.
 
-    Returns {type, channels, temp, light_to_dark, dark_to_light, no_purge, ts}.
+    Returns {type, channels, temp, light_to_dark, dark_to_light, no_purge,
+    first_swap_extra, ts}.
     """
     if get_print_state(url) == "printing":
         raise RuntimeError("идёт печать -- калибровка невозможна")
@@ -493,17 +536,23 @@ def run_calibration(url, ftype=None, log=print):
                     for c in (ca, cb)}
     saved_map = get_tool_map(url)
     cur = ifs_status.get("channel") or 0
+    # Preparation: if the extruder already holds our WHITE slot (ca), leave
+    # it; otherwise replace whatever is loaded with WHITE. IFS_SWAP ... FORCE
+    # does the cut + unload of the current slot + load of ca in one step, so
+    # a different loaded slot is pulled out automatically. Not measured.
     preload = cur != ca
     log("Калибровка %s: слот %d=белый (T0), слот %d=чёрный (T1); "
         "сопло %sC, центр (%.0f,%.0f)"
         % (ftype, ca, cb, temp, cx, cy))
     if preload:
-        log("Сначала заправка белого в экструдер (слот %d, не измеряется)."
-            % ca)
+        log("В экструдере слот %d -- заменяю на белый (слот %d), "
+            "не измеряется." % (cur or 0, ca))
     times = {}
     try:
-        post_script(url, "IFS_SET_COLOR CHANNEL=%d COLOR=%s" % (ca, WHITE))
-        post_script(url, "IFS_SET_COLOR CHANNEL=%d COLOR=%s" % (cb, BLACK))
+        post_script(url, "IFS_SET_COLOR CHANNEL=%d COLOR=%s"
+                    % (ca, color_arg(WHITE)))
+        post_script(url, "IFS_SET_COLOR CHANNEL=%d COLOR=%s"
+                    % (cb, color_arg(BLACK)))
         set_tool_map(url, {0: ca, 1: cb})
         fname = "ifs_calibration_%s.gcode" % ftype
         path = os.path.join(GCODES_DIR, fname)
@@ -526,17 +575,21 @@ def run_calibration(url, ftype=None, log=print):
             if col:
                 try:
                     post_script(url, "IFS_SET_COLOR CHANNEL=%d COLOR=%s"
-                                % (c, col))
+                                % (c, color_arg(col)))
                 except Exception as e:  # noqa: BLE001
                     log("не удалось восстановить цвет слота %d: %s" % (c, e))
         log("tool_map и цвета слотов восстановлены.")
-    missing = [i for i in (1, 2, 3) if i not in times]
+    missing = [i for i in (1, 2, 3, 4) if i not in times]
     if missing:
         raise RuntimeError("не удалось измерить смены %s: печать прервана "
                            "или метки не пришли" % missing)
+    # light_to_dark comes from swap 3 (a clean white->black), NOT swap 1:
+    # swap 1 carries the first-swap-in-print penalty (first_swap_pending).
+    # first_swap_extra = swap1 - swap3 is the cost of that first swap.
     return {"type": ftype, "channels": [ca, cb], "temp": temp,
-            "light_to_dark": times[1], "dark_to_light": times[2],
-            "no_purge": times[3], "ts": time.time()}
+            "light_to_dark": times[3], "dark_to_light": times[2],
+            "no_purge": times[4], "first_swap_extra": times[1] - times[3],
+            "ts": time.time()}
 
 
 # --- Fluidd dialogs --------------------------------------------------------
@@ -682,8 +735,9 @@ def calibrate_command(url, ftype="", assume_yes=False, log=print):
     prompt_show(
         url,
         "Калибровка %s завершена: светл.→тёмн. %.1f с, тёмн.→светл. %.1f с, "
-        "без продувки %.1f с." % (res["type"], res["light_to_dark"],
-                                  res["dark_to_light"], res["no_purge"]))
+        "без продувки %.1f с (первая смена +%.1f с)."
+        % (res["type"], res["light_to_dark"], res["dark_to_light"],
+           res["no_purge"], res.get("first_swap_extra", 0.0)))
     return 0
 
 
