@@ -27,8 +27,10 @@ place; otherwise the loaded slot is pulled out and WHITE is loaded (one
 IFS_SWAP FORCE=1), so the print always starts from WHITE. Not measured.
 
 Route (three measured swaps): 1) white->black purged, 2) black->white purged,
-3) black->white NO purge. light_to_dark = swap 1, dark_to_light = swap 2,
-no_purge = swap 3.
+3) white->black NO purge (back to black: swap 2 left WHITE loaded, so the
+no-purge swap must target the OTHER slot -- a swap to the already loaded one
+is a no-op, "channel already loaded"). light_to_dark = swap 1,
+dark_to_light = swap 2, no_purge = swap 3.
 
 The interactive flow (Fluidd windows) lives in calibrate_command(): a
 "calibration impossible" window when fewer than two filaments of the type are
@@ -424,16 +426,18 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
     Runs AS A PRINT (print_stats.state=printing), so ifs.py behaves exactly
     as in a real print: first_swap_pending, _at_print_ok, allow_pre_cut.
 
-    The route (the user's spec):
+    The route:
       1. white->black, purged (T<tool_b>)
       2. black->white, purged (T<tool_a>)
-      3. black->white, NO purge (direct IFS_SWAP CHANNEL=ca PURGE=0)
+      3. white->black, NO purge (direct IFS_SWAP CHANNEL=cb PURGE=0)
 
     Swaps 1-2 go through the T<> macros -- as in a real print -- so the tool
     map is used and the purge follows the print logic (no PURGE= argument:
     T<> carries none). The mapping is set by the caller (set_tool_map):
     tool_a -> ca (white), tool_b -> cb (black). Swap 3 is a direct no-purge
-    IFS_SWAP (reproducing a real print without purge).
+    IFS_SWAP to cb: swap 2 left WHITE (ca) loaded, so the no-purge swap must
+    change to the OTHER slot -- a swap to the already loaded one is a no-op
+    ("IFS: channel N already loaded", ifs.py) and would measure ~0 s.
 
     light_to_dark is swap 1 (the print's first swap, measured as-is: no
     first-swap extra is added in the calculation).
@@ -457,7 +461,7 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
         centre()
         lines.append("IFS_SWAP CHANNEL=%d FORCE=1" % ca)
     for i, cmd in enumerate(("T%d" % tool_b, "T%d" % tool_a,
-                             "IFS_SWAP CHANNEL=%d PURGE=0" % ca), 1):
+                             "IFS_SWAP CHANNEL=%d PURGE=0" % cb), 1):
         centre()
         lines.append("M118 CAL_BEGIN_%d" % i)
         lines.append(cmd)
@@ -546,7 +550,7 @@ def run_calibration(url, ftype=None, log=print):
        print_stats.state=printing and behaves as in a real print.
     5. Measure three swaps from the M118 markers:
           1 white->black (purged), 2 black->white (purged),
-          3 black->white (no purge).
+          3 white->black (no purge).
        light_to_dark = swap 1; dark_to_light = swap 2; no_purge = swap 3.
 
     Returns {type, channels, temp, light_to_dark, dark_to_light, no_purge, ts}.
