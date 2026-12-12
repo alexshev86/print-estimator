@@ -68,12 +68,26 @@ The dialog has buttons, sent to the wrapper as G-code through
 ## Calibration button (Fluidd)
 
 Fluidd's macro panel shows the plugin's `PRINT_ESTIMATOR_CALIBRATE` macro
-(plugin.cfg). It calls the Moonraker remote method
+(plugin.cfg). Call it with the filament type as a named parameter:
+
+    PRINT_ESTIMATOR_CALIBRATE TYPE=PLA
+
+The macro passes the type to the Moonraker remote method
 `print_estimator_calibrate` (moonraker/components/print_estimator.py, loaded
-because moonraker.conf has `[print_estimator]`), which starts the same
-`ifs_calibration.py calibrate` the command line runs, in the background, and
-refuses while a print is running. The progress lands in
+because moonraker.conf has `[print_estimator]`), which starts
+`ifs_calibration.py calibrate --type PLA` in the background and refuses while
+a print is running. The progress lands in
 `/data/ad5x/printer_data/logs/print_estimator_calibration.log`.
+
+The run shows windows in Fluidd. If fewer than two slots hold a filament of
+the requested type, a window says the calibration is impossible and stops.
+Otherwise a window asks to confirm (the bed must be free) with
+[Continue/Cancel]; on *Continue* a test filament change runs as a real print
+(swaps 1–2 through `T0`/`T1`, so the tool map is used; swap 3 is a no-purge
+`IFS_SWAP`). The two chosen slots are mapped to `T0`/`T1` and coloured
+white/black for the run; the tool map and the colours are restored afterwards
+— also if the print is cancelled. The measured times are stored in
+`calibration.json` next to the script.
 
 ## Layout
 

@@ -50,9 +50,11 @@ class PrintEstimator:
         stats = (res or {}).get('print_stats') or {}
         return stats.get('state')
 
-    async def cmd_calibrate(self):
+    async def cmd_calibrate(self, ftype='', **kwargs):
         """PRINT_ESTIMATOR_CALIBRATE: start the calibration in the background.
-        The answer is in the G-code console. Refused while printing."""
+        `ftype` -- the filament type from the macro (params.TYPE); the answer
+        is in the G-code console. Refused while printing."""
+        ftype = (ftype or '').strip().upper()
         if not os.path.isfile(self.script):
             self._say('print-estimator: не найден %s' % self.script)
             return
@@ -60,19 +62,21 @@ class PrintEstimator:
         if state == 'printing':
             self._say('print-estimator: идёт печать -- калибровка невозможна')
             return
-        asyncio.ensure_future(self._run())
+        asyncio.ensure_future(self._run(ftype))
 
-    async def _run(self):
-        self._say('print-estimator: запускаю калибровку (лог: %s)...' % self.log)
+    async def _run(self, ftype=''):
+        label = (' ' + ftype) if ftype else ''
+        self._say('print-estimator: запускаю калибровку%s (лог: %s)...'
+                  % (label, self.log))
         out = None
         try:
             out = open(self.log, 'ab')
         except OSError:
             out = asyncio.subprocess.DEVNULL
+        cmd = [PYTHON, self.script, 'calibrate', '--type', ftype]
         try:
             proc = await asyncio.create_subprocess_exec(
-                PYTHON, self.script, 'calibrate',
-                stdout=out, stderr=asyncio.subprocess.STDOUT)
+                *cmd, stdout=out, stderr=asyncio.subprocess.STDOUT)
             rc = await proc.wait()
         except Exception as e:  # noqa: BLE001
             logging.exception('print-estimator: калибровка')
