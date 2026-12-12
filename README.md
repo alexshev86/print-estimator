@@ -84,16 +84,15 @@ the requested type, a window says the calibration is impossible and stops.
 Otherwise a window asks to confirm (the bed must be free) with
 [Continue/Cancel]; on *Continue* a test filament change runs as a real print.
 Before the print, if the extruder does not already hold the white slot, that
-slot is loaded (one unmarked `IFS_SWAP FORCE=1`). The run then measures FOUR
-swaps: 1) white→black purged, 2) black→white purged, 3) white→black purged
-(a repeat of 1), 4) black→white no-purge. Swaps 1–3 go through `T0`/`T1` (the
-tool map is used); swap 4 is a direct no-purge `IFS_SWAP`. `light_to_dark`
-comes from swap 3 (clean, without the first-swap-in-print penalty carried by
-swap 1), `dark_to_light` from swap 2, `no_purge` from swap 4; the difference
-swap1−swap3 is stored as `first_swap_extra`. The two chosen slots are mapped to
-`T0`/`T1` and coloured white/black for the run; the tool map and the colours
-are restored afterwards — also if the print is cancelled. The measured times
-are stored in `calibration.json` next to the script.
+slot is loaded (one unmarked `IFS_SWAP FORCE=1`). The run then measures THREE
+swaps: 1) white→black purged, 2) black→white purged, 3) black→white no-purge.
+Swaps 1–2 go through `T0`/`T1` (the tool map is used); swap 3 is a direct
+no-purge `IFS_SWAP`. `light_to_dark` comes from swap 1 (measured as-is: no
+first-swap extra is added — on this printer the first swap equals the later
+ones), `dark_to_light` from swap 2, `no_purge` from swap 3. The two chosen
+slots are mapped to `T0`/`T1` and coloured white/black for the run; the tool
+map and the colours are restored afterwards — also if the print is cancelled.
+The measured times are stored in `calibration.json` next to the script.
 
 ## Layout
 

@@ -51,10 +51,6 @@ DEFAULT_PURGE_THRESHOLD = float(os.environ.get("KILN_PURGE_THRESHOLD", "400"))
 
 TAG = "KILN_OVERHEAD"
 
-# Extra seconds added to the file's FIRST swap when injecting markers: the
-# measured first swap runs longer (needs more tests, provisional value).
-FIRST_SWAP_EXTRA = float(os.environ.get("KILN_FIRST_SWAP_EXTRA", "8.47"))
-
 
 def _stage1_module():
     """Load analyze_file.py (stage 1) by path: the wrapper is not an
@@ -426,8 +422,6 @@ def analyze_file(path, meta=None, ifs_py=DEFAULT_IFS_PY, calib_path=None,
         rounds, vol = classify_rounds(alg, c_old, c_new, threshold)
         sec = times_map["dark_to_light"] if rounds == 2 \
             else times_map["light_to_dark"]
-        if idx == 0:
-            sec += FIRST_SWAP_EXTRA
         per_swap.append({"idx": idx + 1, "lineno": lineno, "rounds": rounds,
                          "vol": vol, "seconds": sec,
                          "from": c_old, "to": c_new})
