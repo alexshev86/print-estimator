@@ -41,7 +41,9 @@ dump-config и --version работают как раньше.
 Этапы (plugin-analiz-faila-spec.md).
 
   1. Чтение файла. БЕЗ окна читается хвост (типы/цвета/число смен/метка);
-     проверка хвоста на метки klipper_estimator/ifs_estimator. Метки есть -> окно
+     сбой (нет analyze_file.py или не удалось прочитать) -> выход, эстиматор
+     не запускается: без данных хвоста оценка недостоверна. Затем проверка
+     хвоста на метки klipper_estimator/ifs_estimator. Метки есть -> окно
      "Оценка времени в этом файле уже произведена." [Повторить/Отмена].
      Повторить = пересчитать заново; Отмена = выйти, файл не менять. Затем
      по хвосту: сколько филаментов и одного ли они типа.
@@ -53,7 +55,7 @@ dump-config и --version работают как раньше.
   2. Анализ работы IFS. Окно "Анализ работы IFS..." [Отмена]; расчёт времени
      смены и вставка/обновление меток ESTIMATOR_ADD_TIME после T<>. Файл
      пишется атомарно (temp + os.replace), поэтому отмена безопасна --
-     файл остаётся как был. Отмена -> выход, файл не менять.
+     файл остаётся как был. Отмена или сбой расчёта -> выход, файл не менять.
   3. Подсчёт времени печати. Окно "Подсчёт времени печати..." (без кнопок);
      запуск настоящего post-process.
   4. Результат. Окно "Время печати: <время>" и маркер
@@ -75,6 +77,14 @@ dump-config и --version работают как раньше.
 
 Идемпотентность: ifs-swap-time.py --inject сначала удаляет прежние маркеры с
 тем же тегом KILN_OVERHEAD, так что повторный запуск не задваивает время.
+
+Приоритет. Пересчёт 42 МБ файла -- тяжёлая работа для 2 ядер принтера.
+Живой запуск через Fluidd идёт без nice/ionice, поэтому его фазы (чтение
+хвоста, скан смен, вставка маркеров, запись метки и дочерний .real) поднимали
+loadavg до ~2.3, конкурируя с Klipper/Moonraker. Теперь на пути post-process
+обёртка понижает приоритет себе (os.nice) и запускает .real через nice/ionice.
+Уровни: KILN_ESTIMATOR_NICE (по умолчанию 19), KILN_ESTIMATOR_IONICE
+(по умолчанию 3). Нет nice/ionice -- работаем как раньше (best-effort).
 
 Лицензия: MIT.
 
@@ -109,6 +119,15 @@ STAGE2_NAME = "ifs-swap-time.py"
 
 # Как вызывать расчёт: тот же интерпретатор, что и у обёртки.
 PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
+
+# Понижение приоритета тяжёлых фаз. Живой пересчёт 42 МБ файла через Fluidd
+# идёт без nice/ionice (в отличие от изолированного теста) и на 2 ядрах
+# поднимает loadavg до ~2.3, мешая Klipper/Moonraker. Понижаем приоритет и
+# самого процесса-обёртки (in-process фазы: чтение хвоста, скан смен, вставка
+# маркеров, запись метки), и дочернего .real. Best-effort: нет nice/ionice --
+# запускаем как есть. Уровни настраиваются окружением без правки файла.
+NICE_LEVEL = int(os.environ.get("KILN_ESTIMATOR_NICE", "19"))
+IONICE_CLASS = os.environ.get("KILN_ESTIMATOR_IONICE", "3")
 
 # Окно в Fluidd: рисуется по action:prompt_* из API Moonraker.
 MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
@@ -406,8 +425,29 @@ def write_done_marker(gcode, version):
             pass
 
 
+def _nice_prefix():
+    """Префикс nice/ionice для дочернего процесса. [] если их нет рядом
+    (best-effort: приоритет не критичен для корректности)."""
+    pre = []
+    if os.path.exists("/bin/nice") or os.path.exists("/usr/bin/nice"):
+        pre += ["nice", "-n", str(NICE_LEVEL)]
+    if os.path.exists("/bin/ionice") or os.path.exists("/usr/bin/ionice"):
+        pre += ["ionice", "-c", IONICE_CLASS]
+    return pre
+
+
+def _low_priority_self():
+    """Понизить приоритет самого процесса-обёртки: тяжёлые in-process фазы
+    (чтение хвоста, скан смен, вставка маркеров, запись метки) не должны
+    конкурировать с Klipper/Moonraker за 2 ядра. Best-effort."""
+    try:
+        os.nice(NICE_LEVEL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def run(real, args):
-    return subprocess.run([real] + args).returncode
+    return subprocess.run(_nice_prefix() + [real] + args).returncode
 
 
 def run_estimate(real, args, gcode, version):
@@ -458,6 +498,10 @@ def main(argv):
     if sub != "post-process":
         return run(real, args)
 
+    # Тяжёлый путь (пересчёт 42 МБ): понижаем приоритет обёртки, чтобы её
+    # in-process фазы не поднимали нагрузку на 2 ядрах.
+    _low_priority_self()
+
     stage1_script = stage_script(argv0, STAGE1_ENV, STAGE1_NAME)
     stage2_script = stage_script(argv0, STAGE2_ENV, STAGE2_NAME)
     # Версия для маркера: из модуля анализа (этап 2), иначе этап 1.
@@ -467,8 +511,9 @@ def main(argv):
     # --- Этап 1: хвост за один проход (метка, типы, цвета, число смен) -----
     watcher = PressWatcher((CANCEL_TOKEN,))
     if stage1_script is None:
-        log("analyze_file.py не найден, работаю без времени смены")
-        return run_estimate(real, args, gcode, version)
+        log("analyze_file.py не найден")
+        prompt_show("analyze_file.py не найден — оценка времени невозможна.")
+        return 0
     #prompt_show("Анализ файла — %s..." % name,
                 #buttons=[("Отмена", "RESPOND MSG=%s" % CANCEL_TOKEN, "error")])
     try:
@@ -476,9 +521,8 @@ def main(argv):
         meta = s1.read_meta(gcode)
     except Exception as e:  # noqa: BLE001
         log("не удалось прочитать хвост файла: %s" % e)
-        prompt_show("Не удалось прочитать файл; пересчитываю без времени "
-                    "смены.")
-        return run_estimate(real, args, gcode, version)
+        prompt_show("Не удалось прочитать файл — оценка времени невозможна.")
+        return 0
 
     if watcher.poll():
         prompt_show("Отменено: файл не изменён.")
@@ -532,8 +576,9 @@ def main(argv):
             return 0
 
     if stage2_script is None:
-        log("ifs-swap-time.py не найден, работаю без времени смены")
-        return run_estimate(real, args, gcode, version)
+        log("ifs-swap-time.py не найден")
+        prompt_show("ifs-swap-time.py не найден — оценка времени невозможна.")
+        return 0
 
     # --- Этап 2: расчёт времени смены и вставка/обновление меток -----------
     prompt_show("Анализ работы IFS...",
@@ -548,7 +593,9 @@ def main(argv):
         log("вставлено маркеров: %d" % n)
     except Exception as e:  # noqa: BLE001
         log("не удалось посчитать время смены: %s" % e)
-        prompt_show("Не удалось посчитать время смены; пересчитываю без него.")
+        prompt_show("Не удалось посчитать время смены — оценка времени "
+                    "невозможна.")
+        return 0
 
     # --- Этапы 3-4: подсчёт времени печати и результат ---------------------
     return run_estimate(real, args, gcode, version)

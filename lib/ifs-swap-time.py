@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Версия модуля: её читает обёртка (print_estimator.py) и пишет в маркер
 # "; Processed by ifs_estimator <версия>" в конце файла после пересчёта.
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # Этап 1 (analyze_file.py): отдаёт типы/цвета/метку из хвоста за один проход.
 STAGE1_ENV = "KILN_IFS_ANALYZE"
@@ -177,10 +177,79 @@ def _scan(iterable):
     return changes
 
 
+def _scan_block(path, block=None):
+    """Блочный разбор смен инструмента: побайтово-эквивалентен _scan(построчно),
+    но тяжёлую часть (разбиение на строки, отсев не-кандидатов) делает C.
+    Построчный обход 1.5 млн строк Python был главным расходом этапа 2 на 40 МБ
+    (полный приоритет -> пик нагрузки); блочно -- доли секунды, память O(block).
+
+    Номера строк считаем по '\\n' -- РОВНО как _rewrite_markers, поэтому lineno
+    смен совпадают с точками вставки маркеров (иначе маркер встал бы не туда).
+    Декодируем только строки-кандидаты (начинаются с 'T', ' ' или '\\t')."""
+    if block is None:
+        block = _BLOCK_BYTES
+    changes = []
+    active = None
+    lineno = 0
+    buf = b""
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(block)
+            if not chunk:
+                break
+            buf += chunk
+            nl = buf.rfind(b"\n")
+            if nl < 0:
+                continue
+            data = buf[:nl + 1]
+            buf = buf[nl + 1:]
+            start = lineno
+            for i, raw in enumerate(data.split(b"\n")[:-1]):
+                lineno = start + i + 1
+                if not raw:
+                    continue
+                c0 = raw[0]
+                if c0 == 0x3B:                     # ';' -- комментарий
+                    continue
+                if c0 != 0x54 and c0 not in (0x20, 0x09):   # 'T', ' ', '\t'
+                    continue                       # нет-T строку не разбираем
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                h = line.find(";")
+                code = (line[:h] if h >= 0 else line).strip()
+                if not code or code[0] != "T":
+                    continue
+                tool = _tool_change(code)
+                if tool is None:
+                    continue
+                if active is None:
+                    active = tool                 # стартовый филамент
+                elif tool != active:
+                    changes.append((active, tool, None, None, None, None,
+                                    lineno))
+                    active = tool
+        if buf:                                    # хвост без завершающего '\n'
+            lineno += 1
+            raw = buf
+            c0 = raw[0]
+            if not (c0 == 0x3B or (c0 != 0x54 and c0 not in (0x20, 0x09))):
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                h = line.find(";")
+                code = (line[:h] if h >= 0 else line).strip()
+                if code and code[0] == "T":
+                    tool = _tool_change(code)
+                    if tool is not None:
+                        if active is None:
+                            active = tool
+                        elif tool != active:
+                            changes.append((active, tool, None, None, None,
+                                            None, lineno))
+                            active = tool
+    return changes
+
+
 def scan_changes(path):
-    """Разбор файла по пути; см. _scan (только смены T)."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return _scan(enumerate(fh, 1))
+    """Разбор файла по пути; см. _scan_block (только смены T)."""
+    return _scan_block(path)
 
 
 # ---------------------------------------------------------------------------
