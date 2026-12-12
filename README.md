@@ -94,6 +94,21 @@ slots are mapped to `T0`/`T1` and coloured white/black for the run; the tool
 map and the colours are restored afterwards — also if the print is cancelled.
 The measured times are stored in `calibration.json` next to the script.
 
+The swap's cleaning is Kiln OS's, not the plugin's, and it happens inside
+the measured window, so it is already counted in the times above. Each purge
+round ends in `purge_gcode`, which calls `_KILN_IFS_SWAP_WIPE`: two strokes
+on the purge box edge (`swap_wipes: 2`, a few millimetres, well under a
+second -- easy to miss). The nozzle brush (`_NOZZLE_BRUSH`) is a separate
+macro and runs only when `swap_brush: 1`; it is off by default, so no brush
+is seen. Swaps 1-2 here purge and therefore wipe; swap 3 has no purge
+(`PURGE=0`, it goes through `_prime`), so it neither purges nor wipes. To
+get a visible clean, set it in the printer's `local.cfg` and recalibrate the
+type:
+
+    [gcode_macro _KILN_IFS_SWAP_WIPE]
+    variable_swap_wipes: 3
+    variable_swap_brush: 1
+
 ## Layout
 
     plugin.json            plugin metadata
