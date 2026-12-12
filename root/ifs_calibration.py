@@ -448,7 +448,9 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
     the extruder (see run_calibration). Without markers it is never counted
     as a measured swap.
 
-    No PRINT_START (a slicer macro).
+    No PRINT_START (a slicer macro). The G-code ends with M104 S0 so the
+    nozzle does not stay hot after the calibration print (a real print's end
+    gcode turns it off; this G-code is hand-built). The bed is never heated.
     """
     lines = ["; ifs_calibration %s: white=%d black=%d" % (ftype, ca, cb),
              "M109 S%g" % temp, "G28", "G90"]
@@ -468,6 +470,9 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False):
         lines.append("M118 CAL_END_%d" % i)
     centre()
     lines.append("M118 " + CAL_DONE)
+    # The print is over: the nozzle must not stay hot. The bed was never
+    # heated (no M140), so only the extruder heater is turned off.
+    lines.append("M104 S0")
     return "\n".join(lines) + "\n"
 
 
