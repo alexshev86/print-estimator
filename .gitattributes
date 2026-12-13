@@ -1,0 +1,8 @@
+# Keep every text file LF in the repository, whatever the checkout is.
+* text=auto eol=lf
+
+# The real klipper_estimator is an ELF binary: never touch it.
+*.real binary
+
+# Shell scripts must stay LF: they run on the printer.
+*.sh text eol=lf

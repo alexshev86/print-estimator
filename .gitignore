@@ -1,0 +1,15 @@
+tests/
+legacy_v1/
+.codeassistant/
+ARCHIVE/
+bin/
+rus/
+PLAN-*.md
+CONTEXT-*.md
+REFERENCE-*.md
+print_estimator_recommendations*.md
+plugin-analiz-faila-spec*.md
+DECISIONS.md
+*.pyc
+test_gcode/
+no_purge.md
