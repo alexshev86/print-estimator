@@ -12,7 +12,7 @@ plugin-analiz-faila-spec.md, "file = stage"):
     reads the tail again.
   * ifs-swap-time.py   -- stage 2: scan the body for T<n> swaps, classify
     each by the real flush_volume formula and price it from the calibration;
-    insert the "; ESTIMATOR_ADD_TIME <sec> KILN_OVERHEAD" markers.
+    insert the "; ESTIMATOR_ADD_TIME <sec> PE_OVERHEAD" markers.
   * print_estimator.py -- the wrapper (driver + Fluidd windows), stages 3-4.
   * ifs_calibration.py -- the calibration store and measurement (unchanged).
 
@@ -53,8 +53,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 __version__ = "1.0.0"
 
 # The slicer metadata and the "already processed" marker sit in the file TAIL.
-_META_TAIL_BYTES = int(os.environ.get("KILN_META_TAIL_BYTES", "8000000"))
-_META_BLOCK = int(os.environ.get("KILN_META_BLOCK", "65536"))
+_META_TAIL_BYTES = int(os.environ.get("PE_META_TAIL_BYTES", "8000000"))
+_META_BLOCK = int(os.environ.get("PE_META_BLOCK", "65536"))
 # The tail is read in GROWING windows: the slicer block and the marker sit in
 # the last few tens of KB, so the first window is usually enough. As soon as
 # the window covers the CONFIG_BLOCK_START anchor there is nothing more to read
@@ -64,7 +64,7 @@ _META_WINDOWS = (65536, 262144, 1048576, _META_TAIL_BYTES)
 _ANCHOR = "CONFIG_BLOCK_START"
 
 # The "file already re-estimated" marker: ours and the real estimator's.
-TAIL_BYTES = int(os.environ.get("KILN_TAIL_BYTES", "65536"))
+TAIL_BYTES = int(os.environ.get("PE_TAIL_BYTES", "65536"))
 DONE_MARKER_RE = re.compile(r"^;\s*Processed by ifs_estimator\s+(\S+)\s*$")
 KLIPPER_DONE_RE = re.compile(r"^;\s*Processed by klipper_estimator\b")
 
@@ -80,7 +80,7 @@ _DECL_RE = re.compile(r"^\s*;\s*total filament change\s*=\s*(\d+)\s*$", re.I)
 # The calibration module (ifs_calibration.py) provides the stored/measured
 # times and the type normaliser. Loaded lazily, by file path: the wrapper is
 # not an importable package.
-_CALIB_PATH = os.environ.get("KILN_IFS_CALIBRATION",
+_CALIB_PATH = os.environ.get("PE_IFS_CALIBRATION",
                              os.path.join(HERE, "ifs_calibration.py"))
 _CALIB = None
 

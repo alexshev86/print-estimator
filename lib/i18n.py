@@ -29,16 +29,16 @@ import json
 import os
 
 # HelixScreen's UI settings; the "language" key holds the selected language.
-# KILN_HELIX_SETTINGS overrides the path (tests, a moved install).
+# PE_HELIX_SETTINGS overrides the path (tests, a moved install).
 SETTINGS_PATHS = (
-    os.environ.get("KILN_HELIX_SETTINGS"),
+    os.environ.get("PE_HELIX_SETTINGS"),
     "/data/ad5x/helixscreen/config/settings.json",
 )
 
 # The frozen language: written by install.sh at install/update time, read by
-# the runtime (never settings.json again). KILN_I18N_LANG_FILE moves it;
-# KILN_I18N_LANG forces the value (tests, a dev run from the repo).
-LANG_FILE = os.environ.get("KILN_I18N_LANG_FILE") or os.path.join(
+# the runtime (never settings.json again). PE_I18N_LANG_FILE moves it;
+# PE_I18N_LANG forces the value (tests, a dev run from the repo).
+LANG_FILE = os.environ.get("PE_I18N_LANG_FILE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "i18n_lang")
 
 # Window strings, key -> {language: text}. Named placeholders in the text.
@@ -167,10 +167,10 @@ def detect_language(paths=SETTINGS_PATHS):
 def _read_lang_file():
     """'ru' or 'en' from the frozen i18n_lang file; 'en' when it is absent.
 
-    install.sh writes the file at install/update time. KILN_I18N_LANG forces
+    install.sh writes the file at install/update time. PE_I18N_LANG forces
     the value (tests, a dev run from the repo).
     """
-    forced = os.environ.get("KILN_I18N_LANG")
+    forced = os.environ.get("PE_I18N_LANG")
     if forced:
         return "ru" if forced.strip().lower().startswith("ru") else "en"
     try:

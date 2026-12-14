@@ -12,7 +12,7 @@ plugin-analiz-faila-spec.md, "file = stage"):
     classify each by the real flush_volume formula (from the installed ifs.py)
     and price it from the measured times of ifs_calibration.py, then write
 
-        ; ESTIMATOR_ADD_TIME <seconds> KILN_OVERHEAD
+        ; ESTIMATOR_ADD_TIME <seconds> PE_OVERHEAD
 
     after each swap's T<n> line. This module ONLY analyses files; the
     calibration itself (measuring the times) lives in ifs_calibration.py and
@@ -59,26 +59,26 @@ __version__ = "1.0.0"
 
 # Stage 1 (analyze_file.py): yields the types/colours/mark from the tail in one
 # pass.
-STAGE1_ENV = "KILN_IFS_ANALYZE"
+STAGE1_ENV = "PE_IFS_ANALYZE"
 STAGE1_CANDIDATES = (
     os.path.join(HERE, "analyze_file.py"),
     "/data/ad5x/printer_data/tools/klipper_estimator/analyze_file.py",
 )
 _STAGE1 = None
 
-DEFAULT_IFS_PY = os.environ.get("KILN_IFS_PY",
+DEFAULT_IFS_PY = os.environ.get("PE_IFS_PY",
                                 "/usr/lib/klipper/klippy/extras/ifs.py")
-DEFAULT_PURGE_THRESHOLD = float(os.environ.get("KILN_PURGE_THRESHOLD", "400"))
+DEFAULT_PURGE_THRESHOLD = float(os.environ.get("PE_PURGE_THRESHOLD", "400"))
 
-TAG = "KILN_OVERHEAD"
+TAG = "PE_OVERHEAD"
 
 # --- No-purge mode (the nopoop / zmod-compat / bambufy-compat mechanism) ----
 # The save variable the slicer writes (zmod/nopoop): 0 and 2 = the slicer
 # purges, anything else = the printer purges at the box. The name is what
 # [ifs] purge_mode_variable holds (the nopoop plugin sets it to this).
-PURGE_VAR_DEFAULT = os.environ.get("KILN_PURGE_VAR", "use_trash_on_print")
+PURGE_VAR_DEFAULT = os.environ.get("PE_PURGE_VAR", "use_trash_on_print")
 # Moonraker, for reading [ifs] purge_mode_variable (is the mechanism on?).
-MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
+MOONRAKER_URL = os.environ.get("PE_MOONRAKER", "http://localhost:7125")
 HTTP_TIMEOUT = 5.0
 # The slicer-mode values of the purge variable (the slicer purges).
 SLICER_MODES = (0, 2)
@@ -435,7 +435,7 @@ def scan_changes(path):
 MARKER_RE_B = re.compile(rb"ESTIMATOR_ADD_TIME.*" + TAG.encode())
 MARKER_FMT_B = b"; ESTIMATOR_ADD_TIME %.2f " + TAG.encode() + b"\n"
 
-# Old KILN_OVERHEAD markers are removed in WHOLE BLOCKS by C (re.MULTILINE
+# Old PE_OVERHEAD markers are removed in WHOLE BLOCKS by C (re.MULTILINE
 # .finditer), and insertions are counted by offsets. A per-line pass over 1.5M
 # lines in Python + an `in` test on each line cost ~8 s on 40 MB; the block
 # processing is a fraction of a second (measured on the printer: 23.2 s -> 7.3 s
@@ -448,7 +448,7 @@ _BLOCK_BYTES = 1 << 20
 
 
 def _is_drop_marker(raw):
-    """Whether the line is a previous KILN_OVERHEAD marker (compared as in the
+    """Whether the line is a previous PE_OVERHEAD marker (compared as in the
     per-line code: strip() + ^...$)."""
     return _DROP_RE_B.match(raw.strip()) is not None
 
@@ -545,8 +545,8 @@ def _rewrite_markers(src, dst, points, fmt, normalize=False, block=_BLOCK_BYTES)
 
 
 def inject_markers(path, per_swap, log=print):
-    """Insert '; ESTIMATOR_ADD_TIME <sec> KILN_OVERHEAD' after each swap's
-    T<n> line. Old KILN_OVERHEAD markers are removed (idempotent), the file
+    """Insert '; ESTIMATOR_ADD_TIME <sec> PE_OVERHEAD' after each swap's
+    T<n> line. Old PE_OVERHEAD markers are removed (idempotent), the file
     is written atomically. Returns the number of markers written."""
     points = {s["lineno"]: s["seconds"] for s in per_swap}
     tmp = "%s.calib.%d.tmp" % (path, os.getpid())

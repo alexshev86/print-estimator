@@ -21,7 +21,7 @@
 # The UI language is frozen here, once: HelixScreen's setting is read now
 # and written to i18n_lang next to i18n.py. The runtime reads only that
 # file, so the windows keep this language until the plugin is installed or
-# updated again. KILN_HELIX_SETTINGS overrides the settings path; a missing
+# updated again. PE_HELIX_SETTINGS overrides the settings path; a missing
 # or unreadable settings file means English.
 
 set -eu
@@ -59,7 +59,7 @@ chmod 0644 "$DEST/$SWAP" "$DEST/$CALIB" "$DEST/$ANALYZE" "$DEST/$I18N"
 
 # Freeze the UI language now (see the header): read HelixScreen's setting
 # once, write i18n_lang next to i18n.py. No python3 or no setting -> English.
-SETTINGS="${KILN_HELIX_SETTINGS:-/data/ad5x/helixscreen/config/settings.json}"
+SETTINGS="${PE_HELIX_SETTINGS:-/data/ad5x/helixscreen/config/settings.json}"
 UILANG="en"
 if [ -f "$SETTINGS" ]; then
     OUT=$(python3 -c 'import json, sys

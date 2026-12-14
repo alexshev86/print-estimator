@@ -80,15 +80,15 @@ Window buttons.
     as it is.
 
 Idempotency: ifs-swap-time.py --inject first removes previous markers with the
-same KILN_OVERHEAD tag, so a re-run does not double the time.
+same PE_OVERHEAD tag, so a re-run does not double the time.
 
 Priority. Re-estimating a 42 MB file is heavy work for the printer's 2 cores.
 A live run through Fluidd has no nice/ionice, so its phases (reading the tail,
 scanning swaps, injecting markers, writing the marker and the child .real)
 raised loadavg to ~2.3, competing with Klipper/Moonraker. Now on the
 post-process path the wrapper lowers its own priority (os.nice) and runs .real
-through nice/ionice. Levels: KILN_ESTIMATOR_NICE (default 19),
-KILN_ESTIMATOR_IONICE (default 3). No nice/ionice -- we run as before
+through nice/ionice. Levels: PE_ESTIMATOR_NICE (default 19),
+PE_ESTIMATOR_IONICE (default 3). No nice/ionice -- we run as before
 (best-effort).
 
 License: MIT.
@@ -126,13 +126,13 @@ SUBCOMMANDS = ("estimate", "post-process")
 # Stage scripts: next to the wrapper, or via the environment.
 # Stage 1 (analyze_file.py) -- tail/mark/types; stage 2 (ifs-swap-time.py) --
 # scan/classification/markers.
-STAGE1_ENV = "KILN_IFS_ANALYZE"
+STAGE1_ENV = "PE_IFS_ANALYZE"
 STAGE1_NAME = "analyze_file.py"
-STAGE2_ENV = "KILN_IFS_SWAP"
+STAGE2_ENV = "PE_IFS_SWAP"
 STAGE2_NAME = "ifs-swap-time.py"
 
 # How to invoke the computation: the same interpreter as the wrapper's.
-PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
+PYTHON = os.environ.get("PE_PYTHON", sys.executable or "python3")
 
 # Lowering the priority of the heavy phases. A live re-estimate of a 42 MB file
 # through Fluidd has no nice/ionice (unlike the isolated test) and on 2 cores
@@ -141,11 +141,11 @@ PYTHON = os.environ.get("KILN_PYTHON", sys.executable or "python3")
 # swaps, injecting markers, writing the marker) and the child .real. Best-effort:
 # no nice/ionice -- we run as is. Levels are set via the environment without
 # editing the file.
-NICE_LEVEL = int(os.environ.get("KILN_ESTIMATOR_NICE", "19"))
-IONICE_CLASS = os.environ.get("KILN_ESTIMATOR_IONICE", "3")
+NICE_LEVEL = int(os.environ.get("PE_ESTIMATOR_NICE", "19"))
+IONICE_CLASS = os.environ.get("PE_ESTIMATOR_IONICE", "3")
 
 # The Fluidd window: drawn from action:prompt_* of the Moonraker API.
-MOONRAKER_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
+MOONRAKER_URL = os.environ.get("PE_MOONRAKER", "http://localhost:7125")
 PROMPT_TITLE = "print-estimator"
 HTTP_TIMEOUT = 5.0          # one POST/GET; an indicator failure is not critical
 
@@ -160,9 +160,9 @@ CONTINUE_TOKEN = "PRINT_ESTIMATOR_CONTINUE"
 # How long to wait for an answer in the "already re-estimated" dialog. No
 # answer (or the window was closed) -- we do nothing. Set via the environment
 # so it can be changed without editing.
-REDO_TIMEOUT = float(os.environ.get("KILN_ESTIMATOR_REDO_TIMEOUT", "60"))
+REDO_TIMEOUT = float(os.environ.get("PE_ESTIMATOR_REDO_TIMEOUT", "60"))
 # How often to poll gcode_store for a button press.
-POLL_INTERVAL = float(os.environ.get("KILN_ESTIMATOR_POLL", "1.0"))
+POLL_INTERVAL = float(os.environ.get("PE_ESTIMATOR_POLL", "1.0"))
 
 # The "file already re-estimated by print-estimator" marker. Sits in the tail.
 DONE_MARKER = "; Processed by ifs_estimator %s"
@@ -189,7 +189,7 @@ _UNIT_RE = re.compile(r"(\d+)\s*([dhms])")
 def log(msg):
     """Diagnostics go to stderr only: Moonraker parses stdout of 'estimate'
     as JSON."""
-    sys.stderr.write("kiln-ifs-overhead: %s\n" % msg)
+    sys.stderr.write("pe-ifs-overhead: %s\n" % msg)
 
 
 def real_binary(argv0):
@@ -431,7 +431,7 @@ def write_done_marker(gcode, version):
     read().splitlines() built a list of millions of str and fell over on OOM
     (bug 2). We write atomically (temp + os.replace) so an interruption does not
     leave the file corrupt."""
-    tmp = "%s.kiln-est.%d.tmp" % (gcode, os.getpid())
+    tmp = "%s.pe-est.%d.tmp" % (gcode, os.getpid())
     try:
         _drop_marker_blocks(gcode, tmp, DONE_MARKER_DROP_RE_M)
         with open(tmp, "ab") as w:

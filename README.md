@@ -56,7 +56,7 @@ The dialog has buttons, sent to the wrapper as G-code through
   `; Processed by ifs_estimator <version>` to the file. Before it starts,
   it reads the last 64 KB: if that marker is there, it asks
   *Re-estimate?* with *Re-estimate* and *Cancel* buttons. No answer
-  within `KILN_ESTIMATOR_REDO_TIMEOUT` seconds (60 by default) -- or the
+  within `PE_ESTIMATOR_REDO_TIMEOUT` seconds (60 by default) -- or the
   dialog closed with the cross -- leaves the file as it is.
 - *Not calibrated.* When the file's filament type has no calibration, the
   wrapper says so and offers *Continue* (analyse with the default times --
@@ -183,22 +183,22 @@ By hand (a git clone under `/data/ad5x/plugins/print-estimator`):
 - `default_estimator_cfg.json` is not shipped: Moonraker writes it itself
   from the live printer config the first time it needs it.
 - The dialog needs Klipper's `[respond]` (Kiln OS's config has it on) and
-  Moonraker on `localhost`. `KILN_MOONRAKER` overrides the URL.
+  Moonraker on `localhost`. `PE_MOONRAKER` overrides the URL.
 - The dialog text is bilingual (Russian/English). The language is frozen at
   **install/update time**: `root/install.sh` reads `language` from
   `/data/ad5x/helixscreen/config/settings.json` (`"ru"` -> Russian, anything
   else or a missing file -> English) once and writes it to the `i18n_lang`
   file next to `i18n.py`. The runtime reads only that file, so the windows
   keep this language until the plugin is installed or updated again; a
-  missing `i18n_lang` means English. `KILN_HELIX_SETTINGS` overrides the
-  settings path at install time; `KILN_I18N_LANG` forces the language and
-  `KILN_I18N_LANG_FILE` moves the frozen file (tests, a dev run). The window
+  missing `i18n_lang` means English. `PE_HELIX_SETTINGS` overrides the
+  settings path at install time; `PE_I18N_LANG` forces the language and
+  `PE_I18N_LANG_FILE` moves the frozen file (tests, a dev run). The window
   *text* and the button *labels* are translated; the button *tokens* the
   wrapper watches for in `/server/gcode_store` (`PRINT_ESTIMATOR_*`) never
   are.
 - The buttons are read from `/server/gcode_store` once a second
-  (`KILN_ESTIMATOR_POLL`, 1.0 s); the *Re-estimate?* wait is
-  `KILN_ESTIMATOR_REDO_TIMEOUT` (60 s).
+  (`PE_ESTIMATOR_POLL`, 1.0 s); the *Re-estimate?* wait is
+  `PE_ESTIMATOR_REDO_TIMEOUT` (60 s).
 - Tests are described in [`docs/test_gcode.md`](docs/test_gcode.md).
 - The plugin detects the no-purge mode both on the printer and in the
   file, but it has **not** yet been tested with the `zmod-compact`,

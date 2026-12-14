@@ -19,12 +19,12 @@ CALIBRATE_METHOD = 'print_estimator_calibrate'
 
 # Installed by root/install.sh (the same folder the [analysis] wrapper uses).
 CALIB_SCRIPT = os.environ.get(
-    'KILN_IFS_CALIBRATION',
+    'PE_IFS_CALIBRATION',
     '/data/ad5x/printer_data/tools/klipper_estimator/ifs_calibration.py')
 CALIB_LOG = os.environ.get(
-    'KILN_CALIB_LOG',
+    'PE_CALIB_LOG',
     '/data/ad5x/printer_data/logs/print_estimator_calibration.log')
-PYTHON = os.environ.get('KILN_PYTHON', 'python3')
+PYTHON = os.environ.get('PE_PYTHON', 'python3')
 
 
 class PrintEstimator:

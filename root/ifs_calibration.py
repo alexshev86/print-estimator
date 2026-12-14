@@ -64,7 +64,7 @@ import i18n
 
 __version__ = "1.0"
 
-DEFAULT_URL = os.environ.get("KILN_MOONRAKER", "http://localhost:7125")
+DEFAULT_URL = os.environ.get("PE_MOONRAKER", "http://localhost:7125")
 HTTP_TIMEOUT = 5.0
 CHANNELS = (1, 2, 3, 4)
 
@@ -73,7 +73,7 @@ WHITE = "#FFFFFF"
 BLACK = "#000000"
 
 # Where the calibration G-code is written (the Moonraker gcodes directory).
-GCODES_DIR = os.environ.get("KILN_GCODES", "/data/ad5x/printer_data/gcodes")
+GCODES_DIR = os.environ.get("PE_GCODES", "/data/ad5x/printer_data/gcodes")
 
 CAL_BEGIN_RE = re.compile(r"CAL_BEGIN_(\d+)")
 CAL_END_RE = re.compile(r"CAL_END_(\d+)")
@@ -88,14 +88,14 @@ PROMPT_TITLE = "print-estimator"
 CONTINUE_TOKEN = "PRINT_ESTIMATOR_CAL_CONTINUE"
 CANCEL_TOKEN = "PRINT_ESTIMATOR_CAL_CANCEL"
 # How long to wait for a button before giving up (a window closed counts too).
-CHOICE_TIMEOUT = float(os.environ.get("KILN_CAL_CHOICE_TIMEOUT", "120"))
+CHOICE_TIMEOUT = float(os.environ.get("PE_CAL_CHOICE_TIMEOUT", "120"))
 # How often to poll gcode_store for a button press.
-POLL_INTERVAL = float(os.environ.get("KILN_CAL_POLL", "1.0"))
+POLL_INTERVAL = float(os.environ.get("PE_CAL_POLL", "1.0"))
 
 # --- Storage (stage 1.3) ---------------------------------------------------
 # Measured times live here, per filament type; the analysis side reads them.
 CALIBRATION_FILE = os.environ.get(
-    "KILN_CALIBRATION",
+    "PE_CALIBRATION",
     os.path.join(os.path.dirname(os.path.abspath(__file__)),
                  "calibration.json"))
 
@@ -103,16 +103,16 @@ CALIBRATION_FILE = os.environ.get(
 # measured swap_time_accuracy run (to be replaced by a calibration, Q2):
 # white->black 75.58 s, black->white 126.28 s, no-purge 25 s (TBD by tests).
 DEFAULT_TIMES = {
-    "light_to_dark": float(os.environ.get("KILN_DEF_L2D", "75.58")),
-    "dark_to_light": float(os.environ.get("KILN_DEF_D2L", "126.28")),
-    "no_purge": float(os.environ.get("KILN_DEF_NOPURGE", "25")),
+    "light_to_dark": float(os.environ.get("PE_DEF_L2D", "75.58")),
+    "dark_to_light": float(os.environ.get("PE_DEF_D2L", "126.28")),
+    "no_purge": float(os.environ.get("PE_DEF_NOPURGE", "25")),
 }
 TIME_KEYS = ("light_to_dark", "dark_to_light", "no_purge")
 
 
 def log(msg):
     """Diagnostics to stderr (stdout stays clean for the JSON result)."""
-    sys.stderr.write("kiln-ifs-calibration: %s\n" % msg)
+    sys.stderr.write("pe-ifs-calibration: %s\n" % msg)
 
 
 def load_calibration(path=None):
