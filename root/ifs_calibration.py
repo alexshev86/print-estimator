@@ -540,7 +540,7 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
              "G90",
              # One move: the bed up to the mid-travel Z (cz) and the head to
              # the front of the purge box (_PRINT_START_TO_BOX).
-             "_PRINT_START_TO_BOX Z%.1f SPEED=15" % (cz,),
+             "_PRINT_START_TO_BOX Z=%.1f SPEED=15" % (cz,),
              "_PURGE_BOX",
              # Wait for the nozzle in the box; centre() below then takes the
              # head to the bed centre, where the measured swaps run from.
