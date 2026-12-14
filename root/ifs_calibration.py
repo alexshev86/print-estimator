@@ -475,9 +475,14 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
     """The calibration print: THREE measured swaps, each wrapped in M118
     CAL_BEGIN_i/CAL_END_i, the head centred before and after every swap.
 
-    After G28 the head is moved to the middle of the Z travel (cz) and the
-    bed centre (cx, cy), so a swap runs from a mid-travel position as in a
-    real print. Each measured swap is followed by M400 (wait for moves to
+    Start (parallel): M104 starts the nozzle heating without waiting; G28
+    homes; then one move (_PRINT_START_TO_BOX) lifts the bed to the
+    mid-travel Z (cz) and brings the head to the front of the purge box,
+    where M109 waits for the nozzle (ooze drops in the box). centre() then
+    takes the head to the bed centre (cx, cy), so a swap runs from a
+    mid-travel position as in a real print. At the end the head goes back to
+    the box (_PURGE_BOX), so the last ooze after M104 S0 drops in the box,
+    not on the bed. Each measured swap is followed by M400 (wait for moves to
     finish) INSIDE the window, before CAL_END_i: a T<>/IFS_SWAP returns
     before its queued moves (the walk back from the box, the wipe) are done,
     so without the M400 that tail falls outside the measured window and the
@@ -524,12 +529,31 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
     gcode turns it off; this G-code is hand-built). The bed is never heated.
     """
     lines = ["; ifs_calibration %s: white=%d black=%d" % (ftype, ca, cb),
-             "M109 S%g" % temp, "G28", "G90"]
+             # Heat, home, lift the bed and travel to the purge box in
+             # parallel (as PRINT_START does): M104 starts the nozzle heating
+             # without waiting; the homing and the box move run while it
+             # heats. The nozzle reaches temperature while the head waits in
+             # the box -- where any ooze drops -- instead of the printer
+             # sitting still at the start.
+             "M104 S%g" % temp,
+             "G28",
+             "G90",
+             # One move: the bed up to the mid-travel Z (cz) and the head to
+             # the front of the purge box (_PRINT_START_TO_BOX).
+             "_PRINT_START_TO_BOX Z%.1f SPEED=15" % (cz,),
+             "_PURGE_BOX",
+             # Wait for the nozzle in the box; centre() below then takes the
+             # head to the bed centre, where the measured swaps run from.
+             "M109 S%g" % temp]
 
     def centre():
         lines.append("G0 Z%.1f F600" % (cz,))
         lines.append("G0 X%.1f Y%.1f F6000" % (cx, cy))
         lines.append("M400")
+        # Settle in the centre before the swap: a short pause after the move
+        # (G4 P1000 = 1000 ms = 1 s), so the head does not go straight from the
+        # travel into the tool change.
+        lines.append("G4 P1000")
 
     if purge_var:
         # Force the purged swaps (1-2 and the preload) with the mode variable
@@ -566,7 +590,11 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
         lines.append("IFS_SWAP CHANNEL=%d PURGE=0" % cb)
         lines.append("M400")
         lines.append("M118 CAL_END_3")
-    centre()
+    # End in the purge box, as the start began in it. The whole print runs
+    # at Z=cz, so the head is already at the right height; _PURGE_BOX (XY
+    # only) enters the box. The last ooze after M104 S0 drops in the box,
+    # not on the bed.
+    lines.append("_PURGE_BOX")
     lines.append("M118 " + CAL_DONE)
     # The print is over: the nozzle must not stay hot. The bed was never
     # heated (no M140), so only the extruder heater is turned off.
