@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "author": "alexshev86",
   "url": "https://github.com/alexshev86/print-estimator",
-  "requires_os": "1.6",
+  "requires_os": "1.22",
   "requires": [],
-  "conflicts": []
+  "conflicts": [],
+  "devices": ["flashforge,ad5x"],
+  "hardware": ["filament.ifs"]
 }
