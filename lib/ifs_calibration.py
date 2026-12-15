@@ -32,6 +32,12 @@ no-purge swap must target the OTHER slot -- a swap to the already loaded one
 is a no-op, "channel already loaded"). light_to_dark = swap 1,
 dark_to_light = swap 2, no_purge = swap 3.
 
+Before the FIRST swap the head soaks for PAUSE_SECONDS (60 s by default),
+placed AFTER the WHITE filament is loaded, so the printer reaches its working
+temperature before the swap is timed: without the soak the first swap reads
+longer (measured on PETG: ~84.6 s vs ~77.8 s with a 60 s soak).
+PE_CAL_PAUSE=0 disables the soak.
+
 The no-purge swap (3) is driven the way the nopoop / zmod-compat /
 bambufy-compat plugins drive it: when [ifs] names a purge_mode_variable (the
 save variable `use_trash_on_print`), the calibration sets it to 0 and does a
@@ -108,6 +114,16 @@ DEFAULT_TIMES = {
     "no_purge": float(os.environ.get("PE_DEF_NOPURGE", "25")),
 }
 TIME_KEYS = ("light_to_dark", "dark_to_light", "no_purge")
+
+# Soak before the FIRST measured swap. After the nozzle reaches temperature
+# and the WHITE filament is loaded, the head waits in place for this many
+# seconds so the printer settles at its working temperature (heat into the
+# freshly loaded filament, the extruder and the motors) before the swap. It is
+# placed AFTER the load, right before the swap: with the soak before the load
+# the filament is loaded cold and the swap starts at once -- the first-swap
+# overrun this removes. A 60 s soak cut the first PETG swap from ~84.6 s to
+# ~77.8 s. PE_CAL_PAUSE=0 disables the soak (a direct A/B comparison).
+PAUSE_SECONDS = float(os.environ.get("PE_CAL_PAUSE", "60"))
 
 
 def log(msg):
@@ -488,6 +504,15 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
     so without the M400 that tail falls outside the measured window and the
     swap reads short.
 
+    Soak (PAUSE_SECONDS): after the WHITE filament is loaded (the preload
+    IFS_SWAP, or the already-loaded WHITE slot) and right before the FIRST
+    measured swap, G4 P<PAUSE_SECONDS*1000> waits in place. The heat soaks
+    into the freshly loaded filament and the extruder/motors settle at their
+    working temperature, so the first swap is not timed on a printer that
+    just started heating. It must sit AFTER the load: with the pause before
+    the load the filament is loaded cold and the swap starts at once.
+    PE_CAL_PAUSE=0 removes the soak.
+
     Runs AS A PRINT (print_stats.state=printing), so ifs.py behaves exactly
     as in a real print: first_swap_pending, _at_print_ok, allow_pre_cut.
 
@@ -564,6 +589,14 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
     if preload:
         centre()
         lines.append("IFS_SWAP CHANNEL=%d FORCE=1" % ca)
+    # The soak: AFTER the white filament is loaded and right before the first
+    # measured swap, so the heat soaks into the freshly loaded filament and the
+    # extruder/motors settle. It must NOT sit before the load (the earlier
+    # probe variant did): then the filament is loaded cold and the swap starts
+    # at once -- the first-swap overrun this removes. G4 P<ms> waits in
+    # milliseconds; PE_CAL_PAUSE=0 disables it.
+    if PAUSE_SECONDS > 0:
+        lines.append("G4 P%d" % int(PAUSE_SECONDS * 1000))
     for i, cmd in enumerate(("T%d" % tool_b, "T%d" % tool_a), 1):
         centre()
         lines.append("M118 CAL_BEGIN_%d" % i)
@@ -686,8 +719,9 @@ def run_calibration(url, ftype=None, log=print):
     3. Preparation: if the extruder already holds our WHITE slot (ca), leave
        it; otherwise replace the loaded slot with WHITE (one IFS_SWAP FORCE=1
        -- it cuts + unloads the current slot + loads ca). Not measured.
-    4. Write the calibration G-code and run it AS A PRINT, so ifs.py sees
-       print_stats.state=printing and behaves as in a real print.
+    4. Write the calibration G-code (with a PAUSE_SECONDS soak after the
+       WHITE load and before the first swap) and run it AS A PRINT, so ifs.py
+       sees print_stats.state=printing and behaves as in a real print.
     5. Measure three swaps from the M118 markers:
           1 white->black (purged), 2 black->white (purged),
           3 white->black (no purge).
@@ -740,8 +774,8 @@ def run_calibration(url, ftype=None, log=print):
     # a different loaded slot is pulled out automatically. Not measured.
     preload = cur != ca
     log("Calibration %s: slot %d=white (T0), slot %d=black (T1); "
-        "nozzle %sC, centre (%.0f,%.0f,%.0f)"
-        % (ftype, ca, cb, temp, cx, cy, cz))
+        "nozzle %sC, centre (%.0f,%.0f,%.0f); soak %.0f s before the first "
+        "swap" % (ftype, ca, cb, temp, cx, cy, cz, PAUSE_SECONDS))
     log("Initial slot colours: %s"
         % ", ".join("%d=%s" % (c, saved_colors.get(c) or "(none)")
                     for c in (ca, cb)))
