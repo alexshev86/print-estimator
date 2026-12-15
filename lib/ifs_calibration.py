@@ -107,11 +107,11 @@ CALIBRATION_FILE = os.environ.get(
 
 # Fallback times (seconds) when a type was never calibrated. From the user's
 # measured swap_time_accuracy run (to be replaced by a calibration, Q2):
-# white->black 75.58 s, black->white 126.28 s, no-purge 25 s (TBD by tests).
+# light->dark 77.5 s, dark->light 127.5 s, no-purge 31.5 s.
 DEFAULT_TIMES = {
-    "light_to_dark": float(os.environ.get("PE_DEF_L2D", "75.58")),
-    "dark_to_light": float(os.environ.get("PE_DEF_D2L", "126.28")),
-    "no_purge": float(os.environ.get("PE_DEF_NOPURGE", "25")),
+    "light_to_dark": float(os.environ.get("PE_DEF_L2D", "77.5")),
+    "dark_to_light": float(os.environ.get("PE_DEF_D2L", "127.5")),
+    "no_purge": float(os.environ.get("PE_DEF_NOPURGE", "31.5")),
 }
 TIME_KEYS = ("light_to_dark", "dark_to_light", "no_purge")
 
@@ -504,13 +504,15 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
     so without the M400 that tail falls outside the measured window and the
     swap reads short.
 
-    Soak (PAUSE_SECONDS): after the WHITE filament is loaded (the preload
-    IFS_SWAP, or the already-loaded WHITE slot) and right before the FIRST
-    measured swap, G4 P<PAUSE_SECONDS*1000> waits in place. The heat soaks
-    into the freshly loaded filament and the extruder/motors settle at their
-    working temperature, so the first swap is not timed on a printer that
-    just started heating. It must sit AFTER the load: with the pause before
-    the load the filament is loaded cold and the swap starts at once.
+    Soak (PAUSE_SECONDS): the WHITE filament is loaded IN THE BOX (the preload
+    IFS_SWAP ... FORCE=1, as a real PRINT_START does; or WHITE is already in
+    the nozzle), then G4 P<PAUSE_SECONDS*1000> waits in the box -- the head is
+    still there from _PURGE_BOX, so any ooze drops there -- and only then does
+    centre() take the head to the bed centre for the first measured swap. The
+    heat soaks into the freshly loaded filament and the extruder/motors settle
+    at their working temperature, so the first swap is not timed on a printer
+    that just started heating. The soak must sit AFTER the load: with the pause
+    before the load the filament is loaded cold and the swap starts at once.
     PE_CAL_PAUSE=0 removes the soak.
 
     Runs AS A PRINT (print_stats.state=printing), so ifs.py behaves exactly
@@ -587,13 +589,18 @@ def build_gcode(ftype, ca, cb, temp, cx, cy, tool_a=0, tool_b=1, preload=False,
         # to no-purge ones. The original value is restored at the end.
         lines.append("SAVE_VARIABLE VARIABLE=%s VALUE=1" % purge_var)
     if preload:
-        centre()
+        # Load WHITE IN THE BOX, as a real PRINT_START does (IFS_SWAP ... FORCE=1
+        # right after M109, no move to the centre first): the head is still in
+        # the box from _PURGE_BOX, so the load's own purge and any ooze drop in
+        # the box, not on the bed. Not measured.
         lines.append("IFS_SWAP CHANNEL=%d FORCE=1" % ca)
-    # The soak: AFTER the white filament is loaded and right before the first
-    # measured swap, so the heat soaks into the freshly loaded filament and the
-    # extruder/motors settle. It must NOT sit before the load (the earlier
+    # The soak: in the BOX, AFTER the white filament is loaded and right before
+    # the first measured swap, so the heat soaks into the freshly loaded
+    # filament and the extruder/motors settle while the head waits over the
+    # box (any ooze drops there). It must NOT sit before the load (the earlier
     # probe variant did): then the filament is loaded cold and the swap starts
-    # at once -- the first-swap overrun this removes. G4 P<ms> waits in
+    # at once -- the first-swap overrun this removes. centre() below then takes
+    # the head to the bed centre for the measured swap. G4 P<ms> waits in
     # milliseconds; PE_CAL_PAUSE=0 disables it.
     if PAUSE_SECONDS > 0:
         lines.append("G4 P%d" % int(PAUSE_SECONDS * 1000))
