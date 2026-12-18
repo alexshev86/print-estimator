@@ -1,0 +1,129 @@
+SOURCES
+=======
+
+Where root/klipper_estimator_linux.real comes from, and how that file is
+made again. The plugin ships one prebuilt binary: the klipper_estimator
+that Moonraker's [analysis] runs (root/install.sh copies it to
+/data/ad5x/printer_data/tools/klipper_estimator/). Everything below is
+about that file. tools/build_estimator.sh builds it from the pin below and
+checks the sha256.
+
+
+The file
+--------
+
+    root/klipper_estimator_linux.real
+        sha256      341ab0a5c500b1f43fc1b38fe37ee47c4d56b630f9709b9e3c2167489271f87c
+        size        6718036 bytes
+        ELF         32-bit LSB pie executable, MIPS, o32, glibc, stripped
+                    (no .symtab; .dynsym and .dynstr only)
+        readelf -A  MIPS32r5, hard float with a 64-bit FPU, nan2008
+        --version   klipper_estimator 3.7.4
+
+
+The source
+----------
+
+    fork        https://github.com/alexshev86/klipper-estimator-mips
+    commit      4d2770e1757caa79228e5066b008ec7d311a0fb6
+    upstream    https://github.com/Annex-Engineering/klipper_estimator
+                v3.7.3, commit dbcff4aed53a7ad6e56d0a421beb6932ee495fd2
+    licence     MIT -- upstream's LICENSE.txt, kept by the fork
+
+The tag v3.7.4 is at f2fd2b2b68b01893286801f0c908c45fd9737716; the pinned
+commit is that plus one commit on top (4d2770e), which adds the two files
+that make the build self-contained (rust-toolchain.toml and the target
+spec). dbcff4a...4d2770e is ahead_by: 3, behind_by: 0: nothing else mixed
+in.
+
+### Every change against upstream v3.7.3
+
+1. lib/src/planner.rs, OperationSequence::add_delay -- the memory fix. A
+   Delay (what a `; ESTIMATOR_ADD_TIME` marker becomes) was appended to the
+   operation sequence, splitting it into [MoveSequence][Delay]...;
+   next_operation looks only at the front element, and a MoveSequence that
+   cannot advance (flush_count == 0) returns None, so the Delay behind it is
+   never reached and post_process's buffer grows for the whole file -- the
+   OOM kill on the AD5X. The fix flushes the trailing MoveSequence before
+   appending the Delay. A file without markers is unaffected.
+2. Cargo.toml -- [profile.release] panic = "abort". std is built with
+   -Zbuild-std=std,panic_abort and without its default features, so the
+   profile must not ask for panic_unwind (E0463). As kiln-host's
+   rust/Cargo.toml has it.
+3. tool/build.rs -- TOOL_VERSION no longer needs a git tag (the fork carries
+   no upstream release tags); it falls back to the crate version, so the
+   binary reports `klipper_estimator 3.7.4`.
+4. The crate version is 3.7.4, a patch on upstream v3.7.3.
+5. Dropped, desktop-only and not needed to build for MIPS: .github/
+   (upstream's release CI), compat/ (the Cura post-processing plugin),
+   contrib/ (a shell helper), doc/.
+6. rust-toolchain.toml and mipsel-kiln-linux-gnu.json at the fork's root
+   (commit 4d2770e), both copies of files Kiln OS and kiln-host already
+   carry: the nightly pinned by buildroot/package/kiln-rust (2026-11-26,
+   with rust-src), and the target spec the README's cargo build names. They
+   are not build inputs of the binary -- the same toolchain and the same
+   spec as before -- but they make `cargo build` in the fork work with no
+   hint from outside.
+
+Nothing else differs from upstream v3.7.3.
+
+
+The toolchain
+-------------
+
+    Rust        nightly-2026-11-26 (rustc 1.102.0-nightly, built from
+                rustc 6c709eb42 of 2026-11-25), with rust-src -- the
+                nightly Kiln OS builds with
+                (buildroot/package/kiln-rust in kiln-os); the fork pins the
+                same one in rust-toolchain.toml
+    Target      mipsel-kiln-linux-gnu: Ingenic X2600, MIPS32r5, FP64,
+                NaN2008, glibc, o32, PIE with full RELRO. The spec file is
+                the one kiln-host carries in rust/targets/ and Kiln OS in
+                buildroot/package/kiln-rust/; the fork carries the same one
+                at its root
+    C compiler  the Buildroot tree Kiln OS builds with (2026.02.3):
+    and linker  mipsel-buildroot-linux-gnu-gcc, GCC 14, glibc,
+                -march=mips32r5 -mfp64 -mnan=2008
+    std         built from rust-src for the target
+                (-Zbuild-std=std,panic_abort, no default features)
+
+
+The build
+---------
+
+    cargo build --release --locked \
+        --manifest-path Cargo.toml \
+        -Zbuild-std=std,panic_abort -Zbuild-std-features= \
+        -Zjson-target-spec \
+        --target mipsel-kiln-linux-gnu.json
+
+with, in the environment:
+
+    PATH=<buildroot host>/bin:$PATH
+    CARGO_TARGET_MIPSEL_KILN_LINUX_GNU_LINKER=mipsel-buildroot-linux-gnu-gcc
+    CC_mipsel_kiln_linux_gnu=mipsel-buildroot-linux-gnu-gcc
+    AR_mipsel_kiln_linux_gnu=mipsel-buildroot-linux-gnu-ar
+    RUSTUP_TOOLCHAIN=
+    CARGO_INCREMENTAL=0
+    RUSTFLAGS=
+    CARGO_ENCODED_RUSTFLAGS=
+
+the environment buildroot/package/pkg-kiln-cargo.mk gives Kiln OS's own
+Rust packages. Then `strip` on the result: the shipped file has no .symtab.
+
+
+Making it again
+---------------
+
+    tools/build_estimator.sh
+
+It clones the fork at the commit above, builds with the toolchain, spec and
+flags of this file (each overridable with an environment variable) and
+stops when the result is not the file whose sha256 is here.
+
+A rebuild on another host can differ in bytes from the same commit: Rust
+writes build paths into panic locations, and the layout of the vendored
+crates under CARGO_HOME/registry/src moves the data segment (kiln-os lays
+them out with kiln-cargo-vendor-registry for exactly that reason). What has
+to match is `--version`, `readelf -A` and the estimate itself; tools/
+build_estimator.sh reports the sha256 either way.

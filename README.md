@@ -136,12 +136,29 @@ two rounds, white to black one, so the same file on swapped colours changes
 what each swap costs. The colours set in the IFS must match the colours in
 the file.
 
+## The estimator binary
+
+`root/klipper_estimator_linux.real` is a prebuilt MIPS binary of Annex
+Engineering's `klipper_estimator` (MIT), from the fork
+[`alexshev86/klipper-estimator-mips`](https://github.com/alexshev86/klipper-estimator-mips)
+at commit `f2fd2b2` (tag `v3.7.4`), which is upstream `v3.7.3` (`dbcff4a`)
+plus the planner fix that stops the OOM on files with several
+`; ESTIMATOR_ADD_TIME` markers.
+
+[`SOURCES`](SOURCES) names all of that in one place -- the pin, the upstream
+it is based on, every change the fork makes against upstream, the Rust
+nightly, the target spec, the build flags and the binary's sha256 -- and
+[`tools/build_estimator.sh`](tools/build_estimator.sh) builds it again from
+that pin and stops when the result is not the shipped file.
+
 ## Layout
 
     plugin.json            plugin metadata
     plugin.cfg             the PRINT_ESTIMATOR_CALIBRATE macro (Fluidd button)
     moonraker.conf         [analysis], [print_estimator], [update_manager]
     moonraker/components/print_estimator.py   starts a calibration
+    SOURCES                what root/klipper_estimator_linux.real is built from
+    tools/build_estimator.sh   builds that binary from the pinned commit
     root/install.sh        copies the files into place (ROOT=1)
     root/update.sh         same, after a git update changed root/
     root/uninstall.sh      removes the files again
